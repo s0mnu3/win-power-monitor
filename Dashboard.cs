@@ -11,7 +11,7 @@ namespace WattTray
 {
     sealed partial class Dashboard : Form
     {
-        const int BaseWidth = 1120, BaseHeight = 740, Nav = 180, X = 206, BodyY = 80;
+        const int BaseWidth = 1220, BaseHeight = 790, Nav = 180, X = 206, BodyY = 80;
         int W = BaseWidth, H = BaseHeight;
         int RightEdge => W - 26;
         int Content => RightEdge - X;
@@ -42,7 +42,7 @@ namespace WattTray
         Options O => engine.Settings;
         Sample S => engine.Latest;
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attr, ref int value, int size);
-        static readonly string[] Pages = { "能耗概览", "历史日历", "软件排行", "主板风扇", "设置" };
+        static readonly string[] Pages = { "能耗概览", "历史日历", "软件排行", "风扇散热", "设置" };
         public Dashboard(Engine engine, Icon icon, Action quit)
         {
             this.engine = engine; this.quit = quit;
@@ -70,7 +70,7 @@ namespace WattTray
             var area = Screen.FromControl(this).WorkingArea;
             var dpi = DeviceDpi / 96f;
             float fit = Math.Min(dpi, Math.Min((area.Height - 65 * dpi) / BaseHeight, (area.Width - 30 * dpi) / BaseWidth));
-            MinimumSize = SizeFromClientSize(new Size((int)(940 * fit), (int)(620 * fit)));
+            MinimumSize = SizeFromClientSize(new Size((int)(960 * fit), (int)(640 * fit)));
             if (initial) ClientSize = new Size((int)(BaseWidth * fit), (int)(BaseHeight * fit));
             sized = true;
             SizeContent();
@@ -111,7 +111,7 @@ namespace WattTray
             page = i; supplyDraft = null;
             search.Visible = i == 2; picker.Visible = i == 1;
             if (i == 1) { picker.MaxDate = DateTime.Today; picker.Value = day; }
-            if (i == 3 && Host.Admin && !S.Conflict && fans.Length == 0 && !engine.Fans.Active) engine.Scan();
+            if (i == 3 && Host.Admin && !S.Conflict && !fans.Any(c => !c.IsGpu) && !engine.Fans.Active) engine.Scan();
             Reload();
         }
         public void Reload()
@@ -135,7 +135,9 @@ namespace WattTray
                     break;
                 case 3:
                     fans = engine.Fans.Snapshot(out fanMessage);
-                    if (!fans.Any(c => c.Key == fanKey)) PickFan(fans.FirstOrDefault()?.Key ?? "");
+                    ApplyFanNames(fans);
+                    if (!fans.Any(c => c.Key == fanKey))
+                        PickFan(fans.FirstOrDefault(c => !c.IsGpu && c.Rpm > 0)?.Key ?? fans.FirstOrDefault(c => !c.IsGpu)?.Key ?? fans.FirstOrDefault()?.Key ?? "");
                     fanSkip = Math.Min(fanSkip, Math.Max(0, fans.Length - 1) / 5 * 5);
                     break;
             }
@@ -208,7 +210,8 @@ namespace WattTray
                 Box(X, H - 60, Content, 36, ink, 8);
                 T("采集异常，正在重试。" + engine.Error, X + 14, H - 60, Content - 28, 14, panel, false, 0, 36);
             }
-            Cursor = dragPoint >= 0 || GrabPoint(mouse) >= 0 ? Cursors.SizeNS : hit.action == null ? Cursors.Default : Cursors.Hand;
+            int grab = dragPoint >= 0 ? dragPoint : GrabPoint(mouse);
+            Cursor = grab >= 0 ? (draft.Manual && grab == 0 ? Cursors.SizeNS : Cursors.SizeAll) : hit.action == null ? Cursors.Default : Cursors.Hand;
         }
         (Rectangle bounds, Action action, string tip) At(Point at)
         {
@@ -220,7 +223,7 @@ namespace WattTray
         {
             var old = At(mouse);
             mouse = Logical(e);
-            if (dragPoint >= 0) { MoveHandle(mouse.Y); return; }
+            if (dragPoint >= 0) { MoveHandle(mouse); return; }
             if (old.bounds != At(mouse).bounds) Invalidate();
         }
         protected override void OnMouseLeave(EventArgs e)

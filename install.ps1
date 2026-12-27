@@ -8,6 +8,14 @@ if (-not (Test-Path -LiteralPath (Join-Path $source 'WattTray.exe'))) {
 if (-not (Test-Path -LiteralPath (Join-Path $source 'WattTray.exe'))) { throw 'Extract the entire release or run build.ps1 first.' }
 $target = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\WattTray'
 $exe = Join-Path $target 'WattTray.exe'
+if (Get-Process -Name WattTray -ErrorAction SilentlyContinue) {
+    try {
+        $ev = [System.Threading.EventWaitHandle]::OpenExisting('Local\WattTray.Exit')
+        [void]$ev.Set()
+        $ev.Dispose()
+        for ($i = 0; $i -lt 15 -and (Get-Process -Name WattTray -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
+    } catch { }
+}
 if (Get-Process -Name WattTray -ErrorAction SilentlyContinue) { throw 'Exit WattTray from its tray menu first.' }
 if ([IO.Path]::GetFullPath($source) -ne [IO.Path]::GetFullPath($target)) {
     New-Item -ItemType Directory -Path $target -Force | Out-Null

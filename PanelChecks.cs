@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace WattTray
@@ -20,26 +21,44 @@ namespace WattTray
                 if (action == null) throw new Exception($"No click target at {x},{y}");
                 action(); Render();
             }
-            foreach (var size in new[] { new Size(950, 640), new Size(1260, 840) })
+            foreach (var size in new[] { new Size(960, 640), new Size(1320, 860) })
             {
                 ClientSize = size;
                 for (int i = 0; i < 5; i++) { Navigate(i); Render(); }
             }
             check(W >= BaseWidth && H >= BaseHeight, "dashboard resizes in both themes");
             Navigate(0); Render();
-            Click(X + 130, BodyY + 207);
-            Click(X + 259, BodyY + 207);
+            // Switch power trend window to 1 hour and back to 15 minutes.
+            Click(RightEdge - 50, BodyY + 160 + 25);
+            check(timeIndex == 3, "power trend supports 1-hour window");
+            Click(RightEdge - 115, BodyY + 160 + 25);
+            check(timeIndex == 2, "power trend switches window cleanly");
+            // Open SupplyPanel from compact EfficiencyCard button.
+            Click(RightEdge - 50, BodyY + 24);
             int fx = (W - 702) / 2, fy = (H - 586) / 2;
             Click(fx + 158, fy + 196); Click(fx + 390, fy + 329);
             check(supplyDraft.Rated == 1000 && supplyDraft.Grade == 3 && O.Rated == 850, "preview does not write settings");
             Click(fx + 495, fy + 546);
             check(supplyDraft == null && O.Grade == 4, "cancel preserves supply profile");
-            Click(X + 259, BodyY + 207);
+            // Open SupplyPanel from compact EfficiencyMini curve and save.
+            Click(RightEdge - 80, BodyY + 108);
             Click(fx + 158, fy + 196); Click(fx + 390, fy + 329); Click(fx + 595, fy + 547);
             check(O.Grade == 3 && db.Load().Rated == 1000, "save updates profile");
             FlipTheme(); Navigate(3); Render();
-            dragPoint = GrabPoint(handles[1]); MoveHandle(editor.Y); dragPoint = -1;
-            check(draft.Mid == draft.High && draft.Valid && !engine.Fans.Active, "drag clamps at adjacent point without applying");
+            dragPoint = GrabPoint(handles[0]); MoveHandle(new Point(editor.X, editor.Bottom)); dragPoint = -1;
+            check(draft.Low == 0 && draft.T1 == FanPlan.MinTemp && draft.Valid, "2D drag reaches 30C and 0 percent fan stop");
+            dragPoint = GrabPoint(handles[1]); MoveHandle(new Point(editor.Right, editor.Y)); dragPoint = -1;
+            check(draft.Mid == draft.High && draft.T2 == draft.T3 - 2 && draft.Valid && !engine.Fans.Active, "2D drag clamps temperature and duty at adjacent point");
+            dragPoint = GrabPoint(handles[3]); MoveHandle(new Point(editor.Right, editor.Y + editor.Height / 5)); dragPoint = -1;
+            check(draft.T4 == FanPlan.MaxTemp && draft.Top >= draft.High && draft.Valid, "4th high-temp node adjusts both X and Y");
+            // Verify GPU fan distinction & custom rename rendering.
+            engine.Fans.SyncGpu("NVIDIA GeForce RTX 5070", new[] { new GpuFan { Index = 0, Rpm = 0, Percent = 0 } });
+            db.SaveFanName("GPU|gpu/0", "显卡静音扇");
+            Navigate(3); Render();
+            check(fans.Length == 1 && fans[0].IsGpu && !fans[0].Ready && fans[0].DisplayName == "显卡静音扇" && editor.IsEmpty, "GPU fan separated and renamed safely");
+            db.SaveFanName("GPU|gpu/0", "");
+            Reload(); Render();
+            check(fans[0].DisplayName == "显卡风扇", "resetting fan name restores hardware label");
             S.Apps["Browser.exe"] = new Share { Cpu = 7, Gpu = 1 };
             S.Apps["Renderer.exe"] = new Share { Cpu = 1, Gpu = 5 };
             Navigate(2); Render();

@@ -73,17 +73,27 @@ namespace WattTray
                     Assert(Math.Abs(store.Range(DateTime.Today, 1)[0].Ac - t.Ac) < 1e-8, "historical AC unchanged by supply edits");
                     store.Save(o);
                     var curve = new FanPlan();
-                    Assert(curve.Valid && curve.Target(0) == 50 && curve.Target(60) == 68 && curve.Target(80) == 100, "fan curve endpoints");
-                    curve.Manual = true; curve.Fixed = 50;
-                    Assert(curve.Target(79) >= 90 && curve.Target(80) == 100, "thermal override");
+                    Assert(curve.Valid && curve.Target(0) == 32 && curve.Target(66) == 50 && curve.Target(80) == 75 && curve.Target(90) == 100, "fan curve endpoints");
+                    var zeroCurve = new FanPlan { T1 = 55, Low = 0, T2 = 68, Mid = 35, T3 = 82, High = 68, T4 = 92, Top = 90 };
+                    Assert(zeroCurve.Valid && zeroCurve.Target(52) == 0 && zeroCurve.Target(55) == 0 && zeroCurve.Target(68) == 35 && zeroCurve.Target(94) == 90 && zeroCurve.Target(96) == 100, "custom X-axis temperatures and zero-RPM stop");
+                    curve.Manual = true; curve.Fixed = 0; curve.Limit = 90;
+                    Assert(curve.Valid && curve.Target(50) == 0 && curve.Target(85) == 0 && curve.Target(89) == 0 && curve.Target(90) == 100, "fan stop holds up to custom thermal limit");
                     var channel = new Channel { Chip = "ITE IT8613E", Rpm = 1500, Writable = true };
-                    Assert(channel.FirmwareAuto && channel.Ready, "IT8613E automatic PWM unavailable, RPM valid");
+                    Assert(channel.FirmwareAuto && channel.Ready && !channel.Controlled, "IT8613E automatic PWM unavailable, RPM valid");
                     channel.Target = 65;
-                    Assert(!channel.Verified && !channel.Ready, "null PWM rejected after takeover");
+                    Assert(channel.Controlled && !channel.Verified && !channel.Ready, "null PWM rejected after takeover");
                     channel.Percent = 66;
-                    Assert(channel.Verified, "PWM feedback within tolerance");
+                    Assert(channel.Verified && channel.Ready, "PWM feedback within tolerance");
                     channel.Rpm = 0;
-                    Assert(!channel.Verified && !channel.Ready, "lost tachometer blocks control");
+                    Assert(!channel.Verified && channel.Verify(true) && channel.Ready, "lost tachometer blocks high-duty control unless spinning up");
+                    channel.Target = 0; channel.Percent = 0; channel.Rpm = 0;
+                    Assert(channel.Controlled && channel.Verified && channel.Ready, "zero-RPM fan stop verified and stays adjustable");
+                    var gpuChannel = new Channel { Key = "gpu/0", Label = "显卡风扇", Chip = "GeForce RTX 5070", Rpm = 1400, Percent = 45, Writable = true, IsGpu = true };
+                    Assert(!gpuChannel.Ready && !gpuChannel.Verified && gpuChannel.SourceTag == "显卡" && channel.SourceTag == "主板", "GPU and motherboard fan channels distinguished");
+                    store.SaveFanName(channel.StorageId, "  CPU 散热器  ");
+                    Assert(store.FanNames()[channel.StorageId] == "CPU 散热器", "custom fan rename persisted");
+                    store.SaveFanName(channel.StorageId, "   ");
+                    Assert(!store.FanNames().ContainsKey(channel.StorageId), "empty fan rename clears override");
                     Assert(new SafeDefaults().GetValue("/lpc/control/1/control/value", "0") == "100", "control initialization duty");
                 }
                 using (var engine = new Engine(path))

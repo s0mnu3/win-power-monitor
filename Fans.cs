@@ -8,32 +8,49 @@ namespace WattTray
 {
     sealed class FanPlan
     {
-        public int Low = 50, Mid = 68, High = 85, Fixed = 70;
+        public const int MinTemp = 30, MaxTemp = 95, EmergencyTemp = 96;
+        public int T1 = 50, T2 = 66, T3 = 80, T4 = 90, Limit = 90;
+        public int Low = 32, Mid = 50, High = 75, Top = 100, Fixed = 45;
         public bool Manual;
         public int Target(double t)
         {
-            if (t >= 80) return 100;
-            if (Manual) return Math.Max(Fixed, t >= 75 ? 90 : 50);
-            double v = t <= 40 ? Low : t < 60 ? Low + (Mid - Low) * (t - 40) / 20 :
-                t < 72 ? Mid + (High - Mid) * (t - 60) / 12 : High + (100 - High) * (t - 72) / 8;
-            return Math.Max(50, Math.Min(100, (int)Math.Ceiling(v)));
+            if (t >= EmergencyTemp) return 100;
+            if (Manual) return t >= Limit ? 100 : Math.Max(0, Math.Min(100, Fixed));
+            double v = t <= T1 ? Low
+                : t < T2 ? Low + (Mid - Low) * (t - T1) / Math.Max(1, T2 - T1)
+                : t < T3 ? Mid + (High - Mid) * (t - T2) / Math.Max(1, T3 - T2)
+                : t < T4 ? High + (Top - High) * (t - T3) / Math.Max(1, T4 - T3)
+                : Top;
+            return Math.Max(0, Math.Min(100, (int)Math.Ceiling(v)));
         }
-        public bool Valid => Low >= 50 && Low <= Mid && Mid <= High && High <= 100 && Fixed >= 50 && Fixed <= 100;
+        public bool Valid =>
+            T1 >= MinTemp && T1 <= T2 - 2 && T2 <= T3 - 2 && T3 <= T4 - 2 && T4 <= MaxTemp &&
+            Low >= 0 && Low <= Mid && Mid <= High && High <= Top && Top <= 100 &&
+            Fixed >= 0 && Fixed <= 100 && Limit >= 65 && Limit <= EmergencyTemp;
     }
 
     sealed class Channel
     {
-        public string Key, Label, Chip;
-        public int Rpm = -1, LastRpm, Percent = -1, Target;
+        public const int SpinCheckDuty = 40;
+        public string Key, Label, Chip, CustomName = "";
+        public int Rpm = -1, LastRpm, Percent = -1, Target = -1;
         public DateTime Seen;
-        public bool Writable, WasAuto;
+        public bool Writable, WasAuto, IsGpu;
         public FanPlan Plan;
         public Channel Copy() => (Channel)MemberwiseClone();
+        public bool Controlled => Target >= 0;
+        public string SourceTag => IsGpu ? "显卡" : "主板";
+        public string DisplayName => string.IsNullOrWhiteSpace(CustomName) ? Label : CustomName;
+        public bool HasCustomName => !string.IsNullOrWhiteSpace(CustomName) && !string.Equals(CustomName, Label, StringComparison.Ordinal);
+        public string StorageId => (IsGpu ? "GPU|" : Host.Board + "|") + Key;
         // IT87xx returns null for the duty while the firmware's automatic mode is active.
         // Only accept this before takeover on the tested controller. Never waive readback after a write.
-        public bool FirmwareAuto => Writable && Chip == "ITE IT8613E" && Percent < 0 && Target == 0;
-        public bool Ready => Writable && Rpm > 0 && (Percent >= 0 || FirmwareAuto);
-        public bool Verified => Writable && Rpm > 0 && Percent >= 0 && Math.Abs(Percent - Target) <= 6;
+        public bool FirmwareAuto => !IsGpu && Writable && Chip == "ITE IT8613E" && Percent < 0 && !Controlled;
+        public bool Ready => !IsGpu && Writable && (Controlled ? Percent >= 0 : (Rpm > 0 && (Percent >= 0 || FirmwareAuto)));
+        public bool Verified => Verify(false);
+        public bool Verify(bool spinGrace) =>
+            !IsGpu && Writable && Controlled && Percent >= 0 && Math.Abs(Percent - Target) <= 6 &&
+            (Target < SpinCheckDuty || spinGrace || Rpm > 0);
     }
 
     // Never reload a previous control mode. LHM writes the stored duty when switching
@@ -50,8 +67,10 @@ namespace WattTray
     {
         readonly object gate = new object();
         readonly Dictionary<string, Channel> channels = new Dictionary<string, Channel>();
+        readonly Dictionary<string, Channel> gpuChannels = new Dictionary<string, Channel>();
         readonly Dictionary<string, IControl> controls = new Dictionary<string, IControl>();
         readonly Dictionary<string, double> downSince = new Dictionary<string, double>();
+        readonly Dictionary<string, double> spinUntil = new Dictionary<string, double>();
         Computer pc;
         System.Threading.Timer watchdog;
         void CheckTimeout(object _)
@@ -80,13 +99,41 @@ namespace WattTray
         {
             lock (gate) { requested = rescan = true; nextScan = 0; note = "正在检测主板通道…"; }
         }
+        public void SyncGpu(string gpuName, GpuFan[] fans)
+        {
+            lock (gate)
+            {
+                if (fans == null || fans.Length == 0) { gpuChannels.Clear(); return; }
+                string chip = string.IsNullOrWhiteSpace(gpuName) || gpuName == "GPU" ? "NVIDIA GPU" : gpuName.Replace("NVIDIA GeForce ", "GeForce ");
+                var seen = new HashSet<string>();
+                foreach (var f in fans)
+                {
+                    string key = "gpu/" + f.Index;
+                    seen.Add(key);
+                    if (!gpuChannels.TryGetValue(key, out var ch))
+                        gpuChannels[key] = ch = new Channel { Key = key, IsGpu = true };
+                    ch.IsGpu = true;
+                    ch.Writable = false;
+                    ch.Chip = chip;
+                    ch.Label = fans.Length > 1 ? $"显卡风扇 #{f.Index + 1}" : "显卡风扇";
+                    ch.Rpm = f.Rpm;
+                    ch.Percent = f.Percent;
+                    if (f.Rpm > 0) { ch.LastRpm = f.Rpm; ch.Seen = DateTime.Now; }
+                }
+                foreach (var old in gpuChannels.Keys.Where(k => !seen.Contains(k)).ToArray()) gpuChannels.Remove(old);
+            }
+        }
         public Channel[] Snapshot(out string message)
         {
             lock (gate)
             {
                 message = note;
-                return channels.Values.OrderByDescending(c => c.Target > 0).ThenByDescending(c => c.Rpm > 0)
-                    .ThenBy(c => c.Key).Select(c => c.Copy()).ToArray();
+                return channels.Values.Concat(gpuChannels.Values)
+                    .OrderByDescending(c => c.Controlled)
+                    .ThenByDescending(c => !c.IsGpu && c.Rpm > 0)
+                    .ThenByDescending(c => c.IsGpu)
+                    .ThenBy(c => c.Key)
+                    .Select(c => c.Copy()).ToArray();
             }
         }
         static IEnumerable<IHardware> Tree(IHardware h)
@@ -176,14 +223,18 @@ namespace WattTray
                             note = "未确认自动模式恢复，请检查散热与 BIOS 设置。";
                         else restoring.Remove(key);
                     }
-                    bool lost = !channels.Values.Any(c => c.Rpm > 0) || channels.Values.Any(c => c.LastRpm > 0 && !c.Ready && c.Rpm <= 0);
+                    bool intentionalStop = channels.Values.Any(c => c.Controlled && c.Target < Channel.SpinCheckDuty);
+                    bool lost = (!intentionalStop && !channels.Values.Any(c => c.Rpm > 0)) ||
+                                channels.Values.Any(c => !c.Controlled && c.LastRpm > 0 && !c.Ready && c.Rpm <= 0);
                     misses = lost ? misses + 1 : 0;
                     if (!Active && misses >= 3 && now >= nextScan) rescan = true;
                     if (!Active && lost && misses >= 3 && restoring.Count == 0) note = "部分转速信号缺失，将每分钟重新检测。";
                     if (!lost && !Active && (note.StartsWith("部分") || note.StartsWith("只读"))) note = "已检测到转速信号 · 主板自动控制";
                     foreach (var c in channels.Values.Where(x => x.Plan != null))
                     {
-                        if (!c.Verified || CpuTemp <= 0 || (gpuExpected && gpuTemp <= 0))
+                        bool grace = spinUntil.TryGetValue(c.Key, out double until) && now < until;
+                        if (c.Rpm > 0) spinUntil.Remove(c.Key);
+                        if (!c.Verify(grace) || CpuTemp <= 0 || (gpuExpected && gpuTemp <= 0))
                         {
                             Restore("转速、温度或 PWM 回读异常，已请求交还主板。"); break;
                         }
@@ -192,7 +243,7 @@ namespace WattTray
                         {
                             if (!downSince.TryGetValue(c.Key, out double since)) downSince[c.Key] = since = now;
                             if (now - since < 15) continue;
-                            duty = Math.Max(duty, c.Target - 5);
+                            duty = Math.Max(duty, c.Target - 8);
                         }
                         else downSince.Remove(c.Key);
                         if (duty != c.Target) Write(c, duty);
@@ -210,7 +261,9 @@ namespace WattTray
         void Write(Channel ch, int duty)
         {
             var ctl = controls[ch.Key];
-            if (duty < 50 || duty < ctl.MinSoftwareValue || duty > ctl.MaxSoftwareValue) throw new InvalidOperationException("目标超出通道范围");
+            if (duty < 0 || duty < ctl.MinSoftwareValue || duty > ctl.MaxSoftwareValue) throw new InvalidOperationException("目标超出通道范围");
+            if (duty >= Channel.SpinCheckDuty && ch.Rpm <= 0) spinUntil[ch.Key] = Host.Ticks + 8;
+            else if (duty < Channel.SpinCheckDuty) spinUntil.Remove(ch.Key);
             ch.Target = duty;
             ctl.SetSoftware(duty);
         }
@@ -250,10 +303,10 @@ namespace WattTray
                         if (c.WasAuto) restoring.Add(c.Key);
                     }
                     catch { failed = true; }
-                    c.Plan = null; c.Target = 0; c.WasAuto = false;
+                    c.Plan = null; c.Target = -1; c.WasAuto = false;
                 }
                 if (Active) EventLog.Note(failed ? "请求恢复风扇控制失败" : "已请求交还主板控制");
-                downSince.Clear(); Active = false;
+                downSince.Clear(); spinUntil.Clear(); Active = false;
                 watchdog?.Dispose(); watchdog = null;
                 note = failed ? "恢复失败，请立即检查散热并重启。" : message;
             }

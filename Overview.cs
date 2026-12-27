@@ -8,10 +8,9 @@ namespace WattTray
 {
     sealed partial class Dashboard
     {
-        bool showCurve;
         int timeIndex = 2;
         readonly bool[] series = { true, true, true };
-        static readonly int[] Windows = { 60, 300, 900 };
+        static readonly int[] Windows = { 60, 300, 900, 3600 };
         static string CpuModel => Host.Cpu.Replace("AMD Ryzen ", "Ryzen ").Replace("Intel(R) ", "").Replace("(TM)", "").Split(new[] { " 8-Core", " 12-Core", " 16-Core", " 6-Core" }, StringSplitOptions.None)[0];
 
         void Overview()
@@ -19,78 +18,98 @@ namespace WattTray
             var s = S; var today = Total.Sum(hours);
             T(DateTime.Today.ToString("yyyy 年 M 月 d 日"), X + 122, 29, 208, 14, muted);
             Basis(RightEdge - 178);
-            int first = Content * 40 / 100, second = (Content - first - 32) / 2;
-            PowerCard(s, today, first);
-            Component(X + first + 16, second, true, s, today);
-            Component(X + first + second + 32, Content - first - second - 32, false, s, today);
-            int height = H - BaseHeight;
-            int chartHeight = 237 + height * 3 / 5;
-            TrendPanel(s, BodyY + 178, chartHeight);
-            UsagePanel(BodyY + 194 + chartHeight);
+            const int topH = 146, gap = 14;
+            int w1 = Content * 28 / 100, w4 = Content * 24 / 100;
+            int w2 = (Content - w1 - w4 - gap * 3) / 2, w3 = Content - w1 - w2 - w4 - gap * 3;
+            PowerCard(s, today, w1, topH);
+            Component(X + w1 + gap, w2, topH, true, s, today);
+            Component(X + w1 + w2 + gap * 2, w3, topH, false, s, today);
+            EfficiencyCard(X + w1 + w2 + w3 + gap * 3, w4, topH, s);
+            int extra = H - BaseHeight;
+            int chartY = BodyY + topH + gap;
+            int chartHeight = 304 + extra * 2 / 3;
+            TrendPanel(chartY, chartHeight);
+            UsagePanel(chartY + chartHeight + gap);
         }
 
-        void PowerCard(Sample s, Total today, int w)
+        void PowerCard(Sample s, Total today, int w, int h)
         {
             bool full = s.Cpu > 0 && s.Gpu > 0;
             double input = O.Input(s.Watts);
             int x = X, y = BodyY;
             var pale = C(0xC2E4E0); var mint = C(0x67F4D1);
-            using (var shape = Rounded(x, y, w, 162, 16))
-            using (var brush = new LinearGradientBrush(new Rectangle(x, y, w, 162), C(0x103443), C(0x076856), 15f))
+            using (var shape = Rounded(x, y, w, h, 16))
+            using (var brush = new LinearGradientBrush(new Rectangle(x, y, w, h), C(0x103443), C(0x076856), 15f))
                 g.FillPath(brush, shape);
-            IconAt("plug", x + 20, y + 19, 20, mint);
-            T(O.Wall ? "墙插功耗估算" : "整机功耗估算", x + 46, y + 15, w - 184, 15, Color.White, true, 0, 28);
+            IconAt("plug", x + 18, y + 16, 19, mint);
+            T(O.Wall ? "墙插功耗估算" : "整机功耗估算", x + 43, y + 12, w - 144, 15, Color.White, true, 0, 27);
             double value = O.Wall ? input : s.Watts;
-            Figure(s.Cpu + s.Gpu > 0 ? value.ToString("0.0") : "—", "W", x + 20, y + 45, w - 164, value >= 1000 ? 37 : 43, Color.White, pale);
-            T(full ? $"今日峰值   {Power(O.Wall ? today.AcPeak : today.Peak)}" : s.Cpu + s.Gpu > 0 ? "部分设备缺少读数" : "等待硬件读数", x + 19, y + 115, w - 160, 13, pale);
-            int cx = x + w - 80, cy = y + 78;
+            Figure(s.Cpu + s.Gpu > 0 ? value.ToString("0.0") : "—", "W", x + 18, y + 41, w - 122, value >= 1000 ? 33 : 38, Color.White, pale);
+            T(full ? $"今日峰值   {Power(O.Wall ? today.AcPeak : today.Peak)}" : s.Cpu + s.Gpu > 0 ? "部分设备缺少读数" : "等待硬件读数", x + 18, y + 106, w - 126, 12, pale);
+            int cx = x + w - 58, cy = y + 68;
             double ratio = full ? s.Watts / O.Rated : 0;
-            using (var arc = new Pen(Alpha(mint, 48), 8) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            using (var arc = new Pen(Alpha(mint, 48), 7) { StartCap = LineCap.Round, EndCap = LineCap.Round })
             {
-                g.DrawArc(arc, cx - 47, cy - 47, 94, 94, 133, 274);
+                g.DrawArc(arc, cx - 38, cy - 38, 76, 76, 133, 274);
                 double sweep = Math.Min(1, ratio) * 274;
                 if (sweep > 0)
                 {
                     arc.Color = mint;
-                    g.DrawArc(arc, cx - 47, cy - 47, 94, 94, 133, (float)sweep);
+                    g.DrawArc(arc, cx - 38, cy - 38, 76, 76, 133, (float)sweep);
                     double a = (133 + sweep) * Math.PI / 180;
-                    Dot(cx + (float)Math.Cos(a) * 47, cy + (float)Math.Sin(a) * 47, 3, Color.White);
+                    Dot(cx + (float)Math.Cos(a) * 38, cy + (float)Math.Sin(a) * 38, 2.8f, Color.White);
                 }
             }
-            for (int i = 0; i <= 32; i++)
-            {
-                double a = (133 + i * 274 / 32.0) * Math.PI / 180;
-                float u = (float)Math.Cos(a), v = (float)Math.Sin(a);
-                int r = i % 4 == 0 ? 59 : 56;
-                Line(cx + u * 53, cy + v * 53, cx + u * r, cy + v * r, Alpha(pale, i % 4 == 0 ? 180 : 90));
-            }
-            T(full ? $"{ratio * 100:0.0}%" : "—", cx - 48, cy - 22, 96, 21, Color.White, true, 1, 30, true);
-            T("电源负载", cx - 43, cy + 5, 86, 12, pale, false, 1);
-            T($"{O.Rated:0} W {O.Level}", cx - 65, y + 120, 130, 13, pale, false, 1);
-            Hit(x + w - 149, y + 6, 143, 150, () => showCurve = true, "查看电源效率曲线");
+            T(full ? $"{ratio * 100:0.0}%" : "—", cx - 40, cy - 18, 80, 17, Color.White, true, 1, 24, true);
+            T("电源负载", cx - 36, cy + 4, 72, 11, pale, false, 1);
+            T($"{O.Rated:0} W {O.Level}", cx - 54, y + 108, 108, 12, pale, false, 1);
+            Hit(x + w - 114, y + 8, 108, h - 16, OpenSupply, "点击切换电源规格");
         }
-        void Component(int x, int w, bool cpu, Sample s, Total t)
+
+        void Component(int x, int w, int h, bool cpu, Sample s, Total t)
         {
             int y = BodyY;
             var color = cpu ? blue : orange;
             double watts = cpu ? s.Cpu : s.Gpu, temp = cpu ? s.CpuTemp : s.GpuTemp, energy = cpu ? t.Cpu : t.Gpu;
             string model = cpu ? CpuModel : s.GpuName.Replace("NVIDIA GeForce ", "GeForce ");
             string source = cpu ? s.CpuSource : s.Gpu > 0 ? "NVML" : "等待采样";
-            Card(x, y, w, 162);
-            Box(x + 18, y + 17, 37, 37, Alpha(color, 30), 11);
-            IconAt(cpu ? "cpu" : "gpu", x + 25, y + 24, 23, color);
-            T(cpu ? "CPU" : "GPU", x + 65, y + 11, w - 82, 16, ink, true, 0, 25, true);
-            T(model, x + 65, y + 34, w - 79, 13, muted, false, 0, 23, true);
-            Hit(x + 15, y + 10, w - 30, 48, null, model + "  ·  " + source);
-            Figure(watts > 0 ? watts.ToString("0.0") : "—", "W", x + 17, y + 62, 145, 32, ink, muted);
-            Spark(x + 148, y + 70, w - 165, 35, color, cpu);
-            Line(x + 18, y + 117, x + w - 18, y + 117, line);
-            T("今日 " + ((cpu ? t.CpuSec : t.GpuSec) > 0 ? Energy(energy) : "—"), x + 17, y + 125, w - 98, 13, muted);
+            Card(x, y, w, h);
+            Box(x + 15, y + 14, 34, 34, Alpha(color, 30), 10);
+            IconAt(cpu ? "cpu" : "gpu", x + 21, y + 20, 22, color);
+            T(cpu ? "CPU" : "GPU", x + 58, y + 9, w - 72, 15, ink, true, 0, 23, true);
+            T(model, x + 58, y + 29, w - 70, 12, muted, false, 0, 21, true);
+            Hit(x + 13, y + 9, w - 26, 44, null, model + "  ·  " + source);
+            Figure(watts > 0 ? watts.ToString("0.0") : "—", "W", x + 15, y + 54, 120, watts >= 100 ? 27 : 30, ink, muted);
+            Spark(x + 126, y + 61, w - 141, 31, color, cpu);
+            Line(x + 16, y + 104, x + w - 16, y + 104, line);
+            T("今日 " + ((cpu ? t.CpuSec : t.GpuSec) > 0 ? Energy(energy) : "—"), x + 15, y + 111, w - 88, 12, muted);
             string status = temp > 0 ? Temp(temp) : cpu && watts > 0 ? $"负载 {s.Load * 100:0}%" : "—";
-            T(status, x + w - 96, y + 125, 80, 13, muted, false, 2);
+            T(status, x + w - 82, y + 111, 67, 12, muted, false, 2);
         }
+
+        void EfficiencyCard(int x, int w, int h, Sample s)
+        {
+            int y = BodyY;
+            Card(x, y, w, h);
+            T("电源效率", x + 15, y + 11, 78, 15, ink, true, 0, 28);
+            Button($"{O.Rated:0}W {O.Level}", x + 94, y + 11, w - 108, OpenSupply, h: 28, icon: "down");
+            bool full = s.Cpu > 0 && s.Gpu > 0;
+            double input = O.Input(s.Watts);
+            if (full && input > 0)
+            {
+                Figure($"{s.Watts / input * 100:0.0}", "%", x + 15, y + 40, 114, 24, teal, muted);
+                T($"损耗 {input - s.Watts:0.0} W", x + 118, y + 48, w - 132, 12, muted, false, 2);
+            }
+            else
+            {
+                T($"80 PLUS {O.Level} · {O.Volts} V", x + 15, y + 46, w - 30, 12, muted);
+            }
+            EfficiencyMini(s, new Rectangle(x + 15, y + 85, w - 30, 47));
+        }
+
         void Spark(int x, int y, int w, int h, Color color, bool cpu)
         {
+            if (w < 16) return;
             double Get(Sample s) => cpu ? s.Cpu : s.Gpu;
             int last = wave.Count - 1, first = last;
             if (last < 1 || Get(wave[last]) <= 0) return;
@@ -103,49 +122,34 @@ namespace WattTray
             var pts = new List<PointF>();
             double span = Math.Max(max - min, 5);
             for (int i = first; i <= last; i++)
-                pts.Add(new PointF(x + w * (i - first) / (float)(last - first), (float)(y + h * .45 - (Get(wave[i]) - (min + max) / 2) * h * .74 / span)));
-            Stroke(pts, color, y, y + h, 1.7f, 50, false);
+                pts.Add(new PointF(x + w * (i - first) / (float)(last - first), (float)(y + h * .46 - (Get(wave[i]) - (min + max) / 2) * h * .74 / span)));
+            Stroke(pts, color, y, y + h, 1.7f, 44, false);
         }
 
-        void TrendPanel(Sample s, int y, int h)
+        void TrendPanel(int y, int h)
         {
             Card(X, y, Content, h);
-            void Tab(int dx, int w, string label, bool curve)
+            T("功耗趋势", X + 18, y + 13, 92, 17, ink, true);
+            var area = new Rectangle(X + 62, y + 58, Content - 86, h - 92);
+            Wave(area, out double meanW, out double peakW);
+            if (peakW > 0)
+                T($"窗口均值 {meanW:0.0} W   ·   峰值 {peakW:0.0} W", X + 110, y + 14, 280, 13, muted);
+            string[] names = { O.Wall ? "墙插" : "整机", "CPU", "GPU" };
+            Color[] colors = { accent, blue, orange };
+            for (int i = 0; i < 3; i++)
             {
-                bool active = showCurve == curve;
-                T(label, X + dx, y + 14, w, 16, active ? ink : Over(X + dx, y + 10, w, 38) ? teal : muted, active, 1);
-                if (active) Box(X + dx + 10, y + 47, w - 20, 3, accent, 2);
-                Hit(X + dx, y + 10, w, 40, () => showCurve = curve);
+                int id = i, x = RightEdge - 512 + 74 * i;
+                bool hover = Over(x, y + 10, 68, 35);
+                if (hover) Box(x, y + 10, 68, 35, soft, 7);
+                Line(x + 7, y + 28, x + 23, y + 28, series[i] ? colors[i] : muted, 2.1f);
+                Dot(x + 15, y + 28, 3.2f, series[i] ? colors[i] : muted);
+                T(names[i], x + 28, y + 15, 40, 13, series[i] ? ink : muted);
+                if (!series[i]) Line(x + 28, y + 28, x + 59, y + 28, muted);
+                Hit(x, y + 10, 68, 35, () => { if (!series[id] || series.Count(on => on) > 1) series[id] = !series[id]; });
             }
-            Tab(14, 81, "功耗趋势", false); Tab(103, 81, "电源效率", true);
-            var area = new Rectangle(X + 66, y + 68, Content - 99, h - 108);
-            if (showCurve)
-            {
-                double input = O.Input(s.Watts);
-                Button($"{O.Rated:0} W {O.Level} · {O.Volts} V", X + 205, y + 11, 195, OpenSupply, h: 33, icon: "down");
-                string caption = s.Cpu > 0 && s.Gpu > 0 ? $"效率  {s.Watts / input * 100:0.0}%     转换损耗  {input - s.Watts:0.0} W" : "等待完整功率读数";
-                T(caption, RightEdge - 358, y + 14, 334, 14, teal, true, 2);
-                EfficiencyCurve(s, area);
-            }
-            else
-            {
-                string[] names = { O.Wall ? "墙插" : "整机", "CPU", "GPU" };
-                Color[] colors = { accent, blue, orange };
-                for (int i = 0; i < 3; i++)
-                {
-                    int id = i, x = RightEdge - 458 + 74 * i;
-                    bool hover = Over(x, y + 10, 68, 35);
-                    if (hover) Box(x, y + 10, 68, 35, soft, 7);
-                    Line(x + 7, y + 28, x + 23, y + 28, series[i] ? colors[i] : muted, 2.1f);
-                    Dot(x + 15, y + 28, 3.2f, series[i] ? colors[i] : muted);
-                    T(names[i], x + 28, y + 15, 40, 13, series[i] ? ink : muted);
-                    if (!series[i]) Line(x + 28, y + 28, x + 59, y + 28, muted);
-                    Hit(x, y + 10, 68, 35, () => { if (!series[id] || series.Count(on => on) > 1) series[id] = !series[id]; });
-                }
-                Segments(RightEdge - 225, y + 11, 206, 34, new[] { "1 分钟", "5 分钟", "15 分钟" }, timeIndex, i => timeIndex = i);
-                Wave(area);
-            }
+            Segments(RightEdge - 280, y + 11, 262, 34, new[] { "1 分钟", "5 分钟", "15 分钟", "1 小时" }, timeIndex, i => timeIndex = i);
         }
+
         void UsagePanel(int y)
         {
             int height = BottomEdge - y, w = (int)(Content * .595), x = X + w + 16, side = Content - w - 16;
@@ -177,5 +181,3 @@ namespace WattTray
         }
     }
 }
-
-

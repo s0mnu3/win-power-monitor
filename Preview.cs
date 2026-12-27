@@ -27,19 +27,23 @@ namespace WattTray
         void RenderPreviews()
         {
             Directory.CreateDirectory("docs");
+            if (File.Exists("docs/efficiency.png")) File.Delete("docs/efficiency.png");
             var random = new Random(7);
             var now = DateTimeOffset.Now;
-            var time = now.AddSeconds(-900);
+            var start = now.AddSeconds(-3600);
             var names = new[] { "Game.exe", "Editor.exe", "Browser.exe", "Explorer.exe", "Notes.exe", "Player.exe", "Chat.exe", "Terminal.exe", "Photos.exe", "System" };
-            for (int i = 0; i < 180; i++)
+            for (int i = 0; i < 720; i++)
             {
-                double Pulse(int center, int spread) => Math.Exp(-Math.Pow((i - center) / (double)spread, 2));
-                double busy = Pulse(22, 8) + Pulse(73, 17) + 1.15 * Pulse(138, 11) + .4 * Pulse(155, 8);
-                double cpu = 39 + busy * 22 + random.NextDouble() * 8 + Pulse(48, 2) * 26 + Pulse(112, 4) * 23;
-                double gpu = 28 + busy * (69 + random.NextDouble() * 18) + random.NextDouble() * 6 + Pulse(101, 3) * 22;
-                db.db.Exec("INSERT INTO samples VALUES(?,?,?,?,?,?,?)", time.AddSeconds(5 * i + 5).ToUnixTimeSeconds(), cpu, gpu, 25, 51, 39, O.Input(cpu + gpu + 25));
+                double k = (i % 180);
+                double Pulse(double center, double spread) => Math.Exp(-Math.Pow((k - center) / spread, 2));
+                double busy = Pulse(24, 9) + Pulse(75, 16) + 1.15 * Pulse(136, 12) + .35 * Pulse(156, 8);
+                double waveSlow = 0.12 * Math.Sin(i / 11.0);
+                double cpu = 38 + (busy + waveSlow) * 23 + random.NextDouble() * 4.5 + Pulse(50, 3) * 21 + Pulse(112, 4.5) * 19;
+                double gpu = 27 + Math.Max(0, busy + waveSlow) * (70 + random.NextDouble() * 10) + random.NextDouble() * 3.5 + Pulse(102, 3.5) * 18;
+                db.db.Exec("INSERT INTO samples VALUES(?,?,?,?,?,?,?)", start.AddSeconds(5 * i + 5).ToUnixTimeSeconds(), cpu, gpu, 25, 51, 39, O.Input(cpu + gpu + 25));
                 S.Cpu = cpu; S.Gpu = gpu;
             }
+            S.At = now;
             S.Other = O.Other; S.GpuName = "NVIDIA GeForce RTX 5070"; S.CpuSource = "RAPL"; S.CpuTemp = 51; S.GpuTemp = 39; S.Engines = true;
             for (int i = 0; i < names.Length; i++) S.Apps[names[i]] = new Share { Cpu = 6.2 / (i + 1), Gpu = 12 / Math.Pow(i + 1, 1.6) };
             for (int i = 0; i < 28; i++) for (int j = 0; j < 24; j++)
@@ -66,19 +70,26 @@ namespace WattTray
                 }
             }
             scale = 1; W = BaseWidth; H = BaseHeight;
-            Navigate(0); Render("docs/overview"); showCurve = true; Render("docs/efficiency");
-            showCurve = false; OpenSupply(); Render("docs/supply"); CloseSupply(false);
-            O.Dark = true; Theme(); period = 1; Reload(); Render("docs/dark"); O.Dark = false; Theme();
+            Navigate(0); Render("docs/overview");
+            OpenSupply(); Render("docs/supply"); CloseSupply(false);
+            O.Dark = true; Theme(); period = 1; timeIndex = 3; Reload(); Render("docs/dark");
+            O.Dark = false; timeIndex = 2; period = 0; Theme();
             Navigate(1); Render("docs/history");
             Navigate(2); Render("docs/apps");
             Navigate(3);
-            fans = new Channel[4];
-            for (int i = 0; i < 4; i++) fans[i] = new Channel { Key = i.ToString(), Label = "Fan #" + (i + 1), Chip = "ITE IT8613E", Writable = true, Rpm = i == 1 ? 1500 : i == 2 ? 1005 : 0 };
-            fanKey = "1"; S.Conflict = false; Render("docs/fans");
+            fans = new[]
+            {
+                new Channel { Key = "/lpc/it8613e/0/1", Label = "Fan #2", CustomName = "CPU 风扇", Chip = "ITE IT8613E", Writable = true, Rpm = 1500 },
+                new Channel { Key = "/lpc/it8613e/0/2", Label = "Fan #3", CustomName = "机箱后风", Chip = "ITE IT8613E", Writable = true, Rpm = 1005 },
+                new Channel { Key = "gpu/0", Label = "显卡风扇", Chip = "GeForce RTX 5070", IsGpu = true, Writable = false, Rpm = 0, Percent = 0 },
+                new Channel { Key = "/lpc/it8613e/0/0", Label = "Fan #1", Chip = "ITE IT8613E", Writable = true, Rpm = 0 },
+                new Channel { Key = "/lpc/it8613e/0/3", Label = "Fan #4", Chip = "ITE IT8613E", Writable = true, Rpm = 0 }
+            };
+            fanKey = "/lpc/it8613e/0/1"; S.Conflict = false; Render("docs/fans");
+            fanKey = "gpu/0"; Render("docs/gpu-fan");
             Navigate(4); Render("obj/settings");
-            scale = .86f; Navigate(0); Render("obj/small"); scale = 1.25f; W = 1240; H = 810; Render("obj/large");
+            scale = .86f; Navigate(0); Render("obj/small"); scale = 1.25f; W = 1320; H = 850; Render("obj/large");
         }
     }
 }
 #endif
-

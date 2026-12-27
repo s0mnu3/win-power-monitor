@@ -119,6 +119,11 @@ namespace WattTray
                 Hit(left, y, width, h, () => choose(id));
             }
         }
+        void Badge(string text, int x, int y, int w, int h, Color fg, Color back)
+        {
+            Box(x, y, w, h, back, 6);
+            T(text, x, y, w, 11, fg, true, 1, h);
+        }
         void Key(string text, int x, int y, Color color, int w = 100)
         {
             Dot(x + 5, y + 13, 4.5f, color); T(text, x + 15, y, w, 13, muted);
@@ -186,6 +191,7 @@ namespace WattTray
                     case "power": g.DrawArc(p, 3, 4, 18, 18, -55, 290); L(12, 2, 12, 12); break;
                     case "up": L(6, 15, 12, 9); L(12, 9, 18, 15); break;
                     case "down": L(6, 9, 12, 15); L(12, 15, 18, 9); break;
+                    case "edit": g.DrawPolygon(p, new[] { new PointF(4, 20), new PointF(4.8f, 15.5f), new PointF(16.2f, 4.1f), new PointF(19.9f, 7.8f), new PointF(8.5f, 19.2f) }); L(13.8f, 6.5f, 17.5f, 10.2f); break;
                 }
             }
             g.Restore(state);

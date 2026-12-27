@@ -85,22 +85,34 @@ namespace WattTray
         public void Dispose() { if (query != IntPtr.Zero) PdhCloseQuery(query); Marshal.FreeHGlobal(buffer); }
     }
 
+    internal struct GpuFan
+    {
+        public int Index, Rpm, Percent;
+    }
+
     sealed class Nvidia : IDisposable
     {
+        [StructLayout(LayoutKind.Sequential)]
+        struct FanSpeedInfo { public uint Version, Fan, Speed; }
         [DllImport("nvml.dll")] static extern int nvmlInit_v2();
         [DllImport("nvml.dll")] static extern int nvmlShutdown();
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetPowerUsage(IntPtr dev, out uint mw);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetTemperature(IntPtr dev, uint sensor, out uint t);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetName(IntPtr dev, System.Text.StringBuilder sb, int size);
-        bool init;
+        [DllImport("nvml.dll")] static extern int nvmlDeviceGetNumFans(IntPtr dev, out uint count);
+        [DllImport("nvml.dll")] static extern int nvmlDeviceGetFanSpeed(IntPtr dev, out uint speed);
+        [DllImport("nvml.dll")] static extern int nvmlDeviceGetFanSpeed_v2(IntPtr dev, uint fan, out uint speed);
+        [DllImport("nvml.dll")] static extern int nvmlDeviceGetFanSpeedRPM(IntPtr dev, ref FanSpeedInfo info);
+        bool init, canCount = true, canSpeedV2 = true, canSpeed = true, canRpm = true;
         IntPtr device;
         double retry;
         public string Name = "GPU";
         public double Power, Temp;
+        public GpuFan[] Fans = Array.Empty<GpuFan>();
         public void Read()
         {
-            Power = Temp = 0;
+            Power = Temp = 0; Fans = Array.Empty<GpuFan>();
             if (device == IntPtr.Zero && Host.Ticks < retry) return;
             try
             {
@@ -114,11 +126,62 @@ namespace WattTray
                 }
                 if (nvmlDeviceGetTemperature(device, 0, out uint t) == 0) Temp = t;
                 if (nvmlDeviceGetPowerUsage(device, out uint mw) == 0) Power = mw / 1000.0;
-                else Dispose();
+                else { Dispose(); return; }
+                ReadFans();
             }
             catch (ExternalException) { Dispose(); }
             catch (DllNotFoundException) { }
             catch (EntryPointNotFoundException) { Dispose(); }
+        }
+        void ReadFans()
+        {
+            uint count = 0;
+            if (canCount)
+            {
+                try { if (nvmlDeviceGetNumFans(device, out count) != 0) count = 0; }
+                catch (EntryPointNotFoundException) { canCount = false; }
+            }
+            if (count == 0)
+            {
+                if (!canSpeed) return;
+                try
+                {
+                    if (nvmlDeviceGetFanSpeed(device, out uint pct) == 0 && pct <= 100)
+                        Fans = new[] { new GpuFan { Index = 0, Percent = (int)pct, Rpm = ReadRpm(0) } };
+                }
+                catch (EntryPointNotFoundException) { canSpeed = false; }
+                return;
+            }
+            count = Math.Min(count, 6);
+            var list = new List<GpuFan>((int)count);
+            for (uint i = 0; i < count; i++)
+            {
+                int pct = -1;
+                if (canSpeedV2)
+                {
+                    try { if (nvmlDeviceGetFanSpeed_v2(device, i, out uint s) == 0 && s <= 100) pct = (int)s; }
+                    catch (EntryPointNotFoundException) { canSpeedV2 = false; }
+                }
+                if (pct < 0 && i == 0 && canSpeed)
+                {
+                    try { if (nvmlDeviceGetFanSpeed(device, out uint s) == 0 && s <= 100) pct = (int)s; }
+                    catch (EntryPointNotFoundException) { canSpeed = false; }
+                }
+                int rpm = ReadRpm(i);
+                if (pct >= 0 || rpm >= 0) list.Add(new GpuFan { Index = (int)i, Percent = pct, Rpm = rpm });
+            }
+            Fans = list.ToArray();
+        }
+        int ReadRpm(uint fan)
+        {
+            if (!canRpm) return -1;
+            try
+            {
+                var info = new FanSpeedInfo { Version = (uint)(Marshal.SizeOf(typeof(FanSpeedInfo)) | (1 << 24)), Fan = fan };
+                if (nvmlDeviceGetFanSpeedRPM(device, ref info) == 0 && info.Speed <= 30000) return (int)info.Speed;
+            }
+            catch (EntryPointNotFoundException) { canRpm = false; }
+            return -1;
         }
         public void Dispose() { if (init) nvmlShutdown(); device = IntPtr.Zero; init = false; }
     }

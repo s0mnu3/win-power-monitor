@@ -82,6 +82,7 @@ namespace WattTray
         public bool Engines, Conflict;
         public double Watts => Cpu + Gpu + Other;
         public double Input;
+        public GpuFan[] GpuFans = Array.Empty<GpuFan>();
         public Dictionary<string, Share> Apps = new Dictionary<string, Share>();
     }
     sealed class Total
@@ -115,7 +116,12 @@ namespace WattTray
             db.Exec("PRAGMA journal_mode=WAL");
             db.Exec("PRAGMA synchronous=NORMAL");
             db.Exec("PRAGMA cache_size=-512");
-            db.Exec("CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY,lo INTEGER,mid INTEGER,hi INTEGER,fixed INTEGER,manual INTEGER)");
+            db.Exec("CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY,lo INTEGER,mid INTEGER,hi INTEGER,fixed INTEGER,manual INTEGER,t1 INTEGER DEFAULT 50,t2 INTEGER DEFAULT 66,t3 INTEGER DEFAULT 80,t4 INTEGER DEFAULT 90,top INTEGER DEFAULT 100,lim INTEGER DEFAULT 90)");
+            var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            db.Each("PRAGMA table_info(profiles)", r => cols.Add(r.Text(1)));
+            void Ensure(string col, int def) { if (!cols.Contains(col)) db.Exec($"ALTER TABLE profiles ADD COLUMN {col} INTEGER DEFAULT {def}"); }
+            Ensure("t1", 50); Ensure("t2", 66); Ensure("t3", 80); Ensure("t4", 90); Ensure("top", 100); Ensure("lim", 90);
+            db.Exec("CREATE TABLE IF NOT EXISTS names(id TEXT PRIMARY KEY,name TEXT)");
             db.Exec("CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY, value REAL)");
             db.Exec("CREATE TABLE IF NOT EXISTS samples(ts INTEGER PRIMARY KEY,cpu REAL,gpu REAL,other REAL,ct REAL,gt REAL,input REAL)");
             db.Exec("CREATE TABLE IF NOT EXISTS hours(h INTEGER PRIMARY KEY,cpu REAL,gpu REAL,other REAL,active REAL,sleep REAL,sleepwh REAL,peak REAL,cs REAL,gs REAL,acRun REAL,acSleep REAL,acPeak REAL)");
@@ -238,8 +244,26 @@ namespace WattTray
             var data = new List<Sample>();
             db.Each("SELECT ts,cpu,gpu,other,input FROM samples WHERE ts>=? ORDER BY ts", r =>
                 data.Add(new Sample { At = DateTimeOffset.FromUnixTimeSeconds((long)r[0]), Cpu = r[1], Gpu = r[2], Other = r[3], Input = r[4] }),
-                DateTimeOffset.Now.ToUnixTimeSeconds() - 900);
+                DateTimeOffset.Now.ToUnixTimeSeconds() - 3600);
             return data;
+        }
+        public Dictionary<string, string> FanNames()
+        {
+            var data = new Dictionary<string, string>();
+            db.Each("SELECT id,name FROM names", r =>
+            {
+                string id = r.Text(0), name = r.Text(1);
+                if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(name)) data[id] = name;
+            });
+            return data;
+        }
+        public void SaveFanName(string id, string name)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return;
+            string clean = (name ?? "").Trim();
+            if (clean.Length > 20) clean = clean.Substring(0, 20).Trim();
+            if (clean.Length == 0) db.Exec("DELETE FROM names WHERE id=?", id);
+            else db.Exec("INSERT OR REPLACE INTO names VALUES(?,?)", id, clean);
         }
         public Dictionary<string, Share> Ranking(DateTime from, DateTime until)
         {

@@ -15,28 +15,74 @@ namespace WattTray
         double SleepAvg(Total v) => v.Sleep > 0 ? SleepWh(v) * 3600 / v.Sleep : 0;
         double Watts(Sample v) => v == null ? 0 : O.Wall ? v.Input : v.Watts;
 
-        void Stroke(List<PointF> points, Color c, int top, int bottom, float width, int opacity, bool endDot)
+        // Fritsch-Carlson monotone cubic Hermite interpolation converted to cubic Beziers (zero overshoot).
+        static void AddMonotoneSpline(GraphicsPath path, List<PointF> pts)
+        {
+            int n = pts.Count;
+            if (n < 2) return;
+            if (n == 2) { path.AddLine(pts[0], pts[1]); return; }
+            var dx = new float[n - 1];
+            var sec = new float[n - 1];
+            for (int i = 0; i < n - 1; i++)
+            {
+                dx[i] = pts[i + 1].X - pts[i].X;
+                sec[i] = dx[i] > 1e-4f ? (pts[i + 1].Y - pts[i].Y) / dx[i] : 0f;
+            }
+            var m = new float[n];
+            m[0] = sec[0];
+            m[n - 1] = sec[n - 2];
+            for (int i = 1; i < n - 1; i++)
+                m[i] = sec[i - 1] * sec[i] <= 0f ? 0f : (sec[i - 1] + sec[i]) * 0.5f;
+            for (int i = 0; i < n - 1; i++)
+            {
+                if (Math.Abs(sec[i]) < 1e-6f) { m[i] = m[i + 1] = 0f; continue; }
+                float a = m[i] / sec[i], b = m[i + 1] / sec[i], s = a * a + b * b;
+                if (s > 9f)
+                {
+                    float tau = 3f / (float)Math.Sqrt(s);
+                    m[i] = tau * a * sec[i];
+                    m[i + 1] = tau * b * sec[i];
+                }
+            }
+            var bez = new PointF[3 * (n - 1) + 1];
+            bez[0] = pts[0];
+            for (int i = 0; i < n - 1; i++)
+            {
+                float h = dx[i] / 3f;
+                bez[3 * i + 1] = new PointF(pts[i].X + h, pts[i].Y + m[i] * h);
+                bez[3 * i + 2] = new PointF(pts[i + 1].X - h, pts[i + 1].Y - m[i + 1] * h);
+                bez[3 * i + 3] = pts[i + 1];
+            }
+            path.AddBeziers(bez);
+        }
+
+        void Stroke(List<PointF> points, Color c, int top, int bottom, float width, int opacity, bool endDot, bool smooth = true)
         {
             if (points.Count == 0) return;
             var first = points[0]; var last = points[points.Count - 1];
             if (points.Count > 1)
             {
                 using (var path = new GraphicsPath())
-                using (var stroke = new Pen(c, width) { LineJoin = LineJoin.Round })
+                using (var stroke = new Pen(c, width) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
                 {
-                    path.AddLines(points.ToArray());
+                    bool monotoneX = smooth && points.Count >= 3;
+                    for (int i = 1; monotoneX && i < points.Count; i++)
+                        if (points[i].X <= points[i - 1].X + 0.25f) monotoneX = false;
+                    if (monotoneX) AddMonotoneSpline(path, points);
+                    else path.AddLines(points.ToArray());
                     g.DrawPath(stroke, path);
-                    if (opacity > 0)
+                    if (opacity > 0 && bottom > top)
                     {
                         path.AddLine(last.X, bottom, first.X, bottom);
                         path.CloseFigure();
-                        using (var fill = new LinearGradientBrush(new Point(0, top), new Point(0, bottom), Alpha(c, opacity), Alpha(c, 1))) g.FillPath(fill, path);
+                        using (var fill = new LinearGradientBrush(new Point(0, top), new Point(0, bottom), Alpha(c, opacity), Alpha(c, 2)))
+                            g.FillPath(fill, path);
                     }
                 }
             }
             if (endDot || points.Count == 1)
             {
-                Dot(last.X, last.Y, 4.5f, panel); Dot(last.X, last.Y, 3.1f, c);
+                Dot(last.X, last.Y, 4.6f, panel); Dot(last.X, last.Y, 3.2f, c);
             }
         }
         void Grid(Rectangle r, Func<int, string> label)
@@ -44,16 +90,60 @@ namespace WattTray
             for (int i = 0; i <= 4; i++)
             {
                 int yy = r.Bottom - r.Height * i / 4;
-                T(label(i), r.X - 60, yy - 13, 49, 12, muted, false, 2, 26, true);
+                T(label(i), r.X - 60, yy - 13, 50, 12, muted, false, 2, 26, true);
                 Line(r.X, yy, r.Right, yy, line, 1, i != 0);
             }
         }
-        void Wave(Rectangle r)
+        static Sample[] CompactWave(Sample[] raw, int maxPoints)
         {
+            if (raw.Length <= maxPoints) return raw;
+            var list = new List<Sample>(maxPoints + 2);
+            int step = (int)Math.Ceiling(raw.Length / (double)maxPoints);
+            int idx = 0;
+            while (idx < raw.Length)
+            {
+                int end = Math.Min(raw.Length, idx + step);
+                int j = idx + 1;
+                while (j < end && (raw[j].At - raw[j - 1].At).TotalSeconds <= 15) j++;
+                if (j - idx == 1) list.Add(raw[idx]);
+                else
+                {
+                    int n = j - idx;
+                    double cpu = 0, gpu = 0, other = 0, input = 0;
+                    for (int k = idx; k < j; k++) { cpu += raw[k].Cpu; gpu += raw[k].Gpu; other += raw[k].Other; input += raw[k].Input; }
+                    var anchor = raw[j - 1];
+                    list.Add(new Sample { At = anchor.At, Cpu = cpu / n, Gpu = gpu / n, Other = other / n, Input = input / n });
+                }
+                idx = j;
+            }
+            return list.ToArray();
+        }
+        static List<PointF> FilterPoints(List<PointF> pts)
+        {
+            if (pts.Count <= 36) return pts;
+            var res = new List<PointF>(pts.Count) { pts[0] };
+            for (int i = 1; i < pts.Count - 1; i++)
+                res.Add(new PointF(pts[i].X, pts[i - 1].Y * 0.22f + pts[i].Y * 0.56f + pts[i + 1].Y * 0.22f));
+            res.Add(pts[pts.Count - 1]);
+            return res;
+        }
+        void Wave(Rectangle r, out double meanWatts, out double peakWatts)
+        {
+            meanWatts = peakWatts = 0;
             int limit = Windows[timeIndex];
-            var end = DateTimeOffset.Now;
-            var data = wave.Where(s => (end - s.At).TotalSeconds <= limit && s.At <= end).ToArray();
+            var now = DateTimeOffset.Now;
+            var latest = wave.Count > 0 ? wave[wave.Count - 1].At : now;
+            var end = (now - latest).TotalSeconds >= 0 && (now - latest).TotalSeconds <= 15 ? latest : now;
+            var raw = wave.Where(s => (end - s.At).TotalSeconds <= limit && s.At <= end).ToArray();
             double Value(Sample s, int i) => i == 0 ? Watts(s) : i == 1 ? s.Cpu : s.Gpu;
+            double sum = 0; int validCount = 0;
+            foreach (var s in raw)
+            {
+                double w = Watts(s);
+                if (w > 0) { sum += w; validCount++; if (w > peakWatts) peakWatts = w; }
+            }
+            if (validCount > 0) meanWatts = sum / validCount;
+            var data = CompactWave(raw, Math.Max(180, r.Width / 4));
             double high = 0;
             for (int i = 0; i < 3; i++) if (series[i]) foreach (var s in data) high = Math.Max(high, Value(s, i));
             double step = high <= 40 ? 2.5 : high <= 100 ? 5 : high <= 280 ? 10 : 25;
@@ -63,11 +153,13 @@ namespace WattTray
             // Expand the time range as samples arrive. Never interpolate across gaps.
             double seconds = Math.Min(limit, Math.Max(20, Math.Ceiling((end - data[0].At).TotalSeconds / 10) * 10));
             float AtX(Sample s) => r.Right - (float)((end - s.At).TotalSeconds * r.Width / seconds);
-            float AtY(double watts) => r.Bottom - (float)(r.Height * watts / max);
-            for (int i = 0; i <= 5; i++)
+            float AtY(double watts) => r.Bottom - (float)(r.Height * Math.Min(max, Math.Max(0, watts)) / max);
+            int ticks = 6;
+            for (int i = 0; i <= ticks; i++)
             {
-                var label = end.AddSeconds(-seconds * (5 - i) / 5);
-                T(label.LocalDateTime.ToString("HH:mm:ss"), r.X + i * r.Width / 5 - 34, r.Bottom + 6, 68, 12, muted, false, 1, 24, true);
+                var label = end.AddSeconds(-seconds * (ticks - i) / ticks);
+                string fmt = seconds >= 1800 ? "HH:mm" : "HH:mm:ss";
+                T(label.LocalDateTime.ToString(fmt), r.X + i * r.Width / ticks - 36, r.Bottom + 6, 72, 12, muted, false, 1, 24, true);
             }
             Color[] colors = { accent, blue, orange };
             for (int i = 0; i < 3; i++)
@@ -75,20 +167,22 @@ namespace WattTray
                 if (!series[i]) continue;
                 var points = new List<PointF>();
                 Sample prev = null;
+                double gapLimit = raw.Length > data.Length ? Math.Max(20, seconds / data.Length * 3.2) : 15;
                 foreach (var s in data)
                 {
                     double value = Value(s, i);
-                    if (value <= 0 || (prev != null && (s.At - prev.At).TotalSeconds > 15))
+                    if (value <= 0 || (prev != null && (s.At - prev.At).TotalSeconds > gapLimit))
                     {
-                        Stroke(points, colors[i], r.Y, r.Bottom, 2, i == 0 ? 52 : 0, false); points.Clear();
+                        Stroke(FilterPoints(points), colors[i], r.Y, r.Bottom, i == 0 ? 2.4f : 2f, i == 0 ? 48 : 0, false);
+                        points.Clear();
                     }
                     if (value > 0) points.Add(new PointF(AtX(s), AtY(value)));
                     prev = s;
                 }
-                Stroke(points, colors[i], r.Y, r.Bottom, i == 0 ? 2.4f : 2, i == 0 ? 52 : 0, true);
+                Stroke(FilterPoints(points), colors[i], r.Y, r.Bottom, i == 0 ? 2.5f : 2f, i == 0 ? 48 : 0, true);
             }
             Sample hover = null;
-            double radius = Math.Max(3, r.Width * 3 / seconds);
+            double radius = Math.Max(4, r.Width * 3 / seconds);
             for (int i = 0; i < data.Length; i++)
             {
                 var v = data[i];
@@ -105,48 +199,57 @@ namespace WattTray
             {
                 if (!series[i] || Value(hover, i) <= 0) continue;
                 float py = AtY(Value(hover, i));
-                Dot(px, py, 5, panel); Dot(px, py, 3.5f, colors[i]);
+                Dot(px, py, 5.5f, panel); Dot(px, py, 3.8f, colors[i]);
             }
-            int tx = px + 186 > r.Right ? px - 179 : px + 13;
-            Box(tx, r.Y - 4, 166, 116, O.Dark ? C(0x304150) : C(0x172E3D), 10);
-            T(hover.At.LocalDateTime.ToString("HH:mm:ss"), tx + 12, r.Y + 3, 140, 14, Color.White, true, 0, 24, true);
+            int tx = px + 190 > r.Right ? px - 182 : px + 14;
+            int ty = Math.Max(r.Y, Math.Min(mouse.Y - 58, r.Bottom - 116));
+            Box(tx, ty, 168, 116, O.Dark ? C(0x283745) : C(0x172E3D), 10);
+            T(hover.At.LocalDateTime.ToString("HH:mm:ss"), tx + 12, ty + 6, 142, 13, Alpha(Color.White, 210), true, 0, 22, true);
             string[] names = { O.Wall ? "墙插" : "整机", "CPU", "GPU" };
             for (int i = 0; i < 3; i++)
             {
-                int y = r.Y + 27 + i * 26;
+                int y = ty + 29 + i * 26;
                 Dot(tx + 17, y + 13, 4, i == 0 ? C(0x4BE6BD) : i == 1 ? C(0x85ACFF) : orange);
                 T(names[i], tx + 27, y, 48, 13, Color.White);
-                T(Power(Value(hover, i)), tx + 67, y, 86, 14, Color.White, true, 2, 26, true);
+                T(Power(Value(hover, i)), tx + 68, y, 88, 14, Color.White, true, 2, 26, true);
             }
         }
 
-        void EfficiencyCurve(Sample sample, Rectangle r)
+        void EfficiencyMini(Sample sample, Rectangle r)
         {
             double rated = O.Rated;
-            float Y(double dc) => r.Bottom - (float)((dc / O.Input(dc) - .55) * r.Height / .44);
-            Grid(r, i => (55 + i * 11) + "%");
-            var pts = new List<PointF>();
-            for (int i = 0; i <= 250; i++)
+            const double minEff = 0.68, spanEff = 0.29;
+            float Y(double dc)
             {
-                double watts = Math.Max(.01, i * rated / 250);
-                float x = r.X + i * r.Width / 250f;
-                pts.Add(new PointF(x, Y(watts)));
-                if (i % 25 == 0) T((i * 100 / 250) + "%", (int)x - 26, r.Bottom + 4, 52, 12, muted, false, 1);
+                double eff = Math.Max(minEff, Math.Min(minEff + spanEff, dc / O.Input(dc)));
+                return r.Bottom - (float)((eff - minEff) * r.Height / spanEff);
             }
-            Stroke(pts, accent, r.Y, r.Bottom, 2.5f, 54, false);
+            Line(r.X, r.Bottom, r.Right, r.Bottom, line);
+            int y90 = r.Bottom - (int)((0.90 - minEff) * r.Height / spanEff);
+            Line(r.X, y90, r.Right, y90, Alpha(line, 150), 1, true);
+            var pts = new List<PointF>(65);
+            for (int i = 0; i <= 64; i++)
+            {
+                double watts = Math.Max(.01, i * rated / 64);
+                pts.Add(new PointF(r.X + i * r.Width / 64f, Y(watts)));
+            }
+            Stroke(pts, accent, r.Y, r.Bottom, 2f, 44, false);
             if (sample.Cpu > 0 && sample.Gpu > 0)
             {
-                int x = r.X + (int)(Math.Min(1, sample.Watts / rated) * r.Width);
-                int y = (int)Y(sample.Watts);
-                Line(x, y, x, r.Bottom, orange, 1.5f, true); Dot(x, y, 7, panel); Dot(x, y, 5, orange);
-                int block = Math.Max(r.X, Math.Min(x - 42, r.Right - 86));
-                T("当前负载", block, r.Bottom - 32, 86, 13, ink, true, 1);
+                float ratio = (float)Math.Min(1, Math.Max(0, sample.Watts / rated));
+                int cx = r.X + (int)Math.Round(ratio * r.Width);
+                int cy = (int)Math.Round(Y(sample.Watts));
+                Line(cx, cy, cx, r.Bottom, orange, 1, true);
+                Dot(cx, cy, 5.2f, panel); Dot(cx, cy, 3.6f, orange);
             }
-            for (int i = 1; i <= 100; i++)
+            for (int i = 1; i <= 50; i++)
             {
-                double dc = i * rated / 100, ac = O.Input(dc);
-                int left = r.X + (i - 1) * r.Width / 100;
-                Hit(left, r.Y, r.X + i * r.Width / 100 - left, r.Height, null, $"负载 {i}%    输出 {dc:0} W    效率 {dc / ac * 100:0.0}%    墙插 {ac:0.0} W");
+                int pct = i * 2;
+                double dc = pct * rated / 100, ac = O.Input(dc);
+                int left = r.X + (i - 1) * r.Width / 50;
+                int right = r.X + i * r.Width / 50;
+                Hit(left, r.Y - 4, Math.Max(1, right - left), r.Height + 10, OpenSupply,
+                    $"负载 {pct}%   ·   输出 {dc:0} W   ·   效率 {dc / ac * 100:0.0}%   ·   墙插 {ac:0.0} W");
             }
         }
 
@@ -187,4 +290,3 @@ namespace WattTray
         }
     }
 }
-

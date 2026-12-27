@@ -60,7 +60,9 @@ namespace WattTray
                                 now.Gpu = gpu.Power;
                                 now.GpuName = gpu.Name;
                                 now.GpuTemp = gpu.Temp;
+                                now.GpuFans = gpu.Fans;
                                 now.Engines = meters.GpuAvailable;
+                                Fans.SyncGpu(now.GpuName, now.GpuFans);
                                 bool resumed = previous != null && History.SleepBetween(previous, now) > 0;
                                 if (resumed && Fans.Active) Fans.Restore("系统已唤醒，请重新选择通道。");
                                 Fans.Tick(now.Conflict, now.GpuTemp, now.Gpu > 0 || now.GpuName != "GPU");
@@ -114,17 +116,17 @@ namespace WattTray
         readonly NotifyIcon notify;
         readonly Icon icon;
         readonly Control dispatch = new Control();
-        readonly RegisteredWaitHandle wait;
+        readonly RegisteredWaitHandle wait, waitStop;
         Dashboard window;
         string lastNote = "";
         bool closing;
-        public Tray(Engine e, EventWaitHandle show, bool hidden, bool fanPage)
+        public Tray(Engine e, EventWaitHandle show, bool hidden, bool fanPage, EventWaitHandle stopEvent = null)
         {
             engine = e;
             icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             var menu = new ContextMenuStrip();
             menu.Items.Add("打开 WattTray", null, (s, a) => Open());
-            menu.Items.Add("主板风扇", null, (s, a) => Open(3));
+            menu.Items.Add("风扇散热", null, (s, a) => Open(3));
             menu.Items.Add("恢复主板控制", null, (s, a) => engine.Fans.Restore());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出并停止记录", null, (s, a) => ExitThread());
@@ -132,6 +134,7 @@ namespace WattTray
             notify.MouseClick += (s, a) => { if (a.Button == MouseButtons.Left) Open(); };
             dispatch.CreateControl();
             wait = ThreadPool.RegisterWaitForSingleObject(show, (o, b) => Post(() => Open()), null, -1, false);
+            if (stopEvent != null) waitStop = ThreadPool.RegisterWaitForSingleObject(stopEvent, (o, b) => Post(ExitThread), null, -1, true);
             e.Updated += () => Post(Refresh);
             SystemEvents.PowerModeChanged += Power;
             SystemEvents.SessionEnding += Ending;
@@ -175,6 +178,7 @@ namespace WattTray
             SystemEvents.PowerModeChanged -= Power;
             SystemEvents.SessionEnding -= Ending;
             wait.Unregister(null);
+            waitStop?.Unregister(null);
             window?.Dispose();
             notify.Visible = false;
             notify.ContextMenuStrip.Dispose(); notify.Dispose(); icon.Dispose(); dispatch.Dispose();
@@ -186,6 +190,15 @@ namespace WattTray
     {
         [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr mode);
         internal static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WattTray");
+        static EventWaitHandle CreateSharedEvent(string name)
+        {
+            var security = new System.Security.AccessControl.EventWaitHandleSecurity();
+            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            if (user != null)
+                security.AddAccessRule(new System.Security.AccessControl.EventWaitHandleAccessRule(
+                    user, System.Security.AccessControl.EventWaitHandleRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+            return new EventWaitHandle(false, EventResetMode.AutoReset, name, out _, security);
+        }
         [STAThread]
         static int Main(string[] args)
         {
@@ -204,7 +217,8 @@ namespace WattTray
                 if (args.Contains("--smoke")) return Checks.Smoke();
                 Directory.CreateDirectory(Folder);
                 using (var mutex = new Mutex(false, @"Local\WattTray.Collector"))
-                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\WattTray.Show"))
+                using (var show = CreateSharedEvent(@"Local\WattTray.Show"))
+                using (var stopEvent = CreateSharedEvent(@"Local\WattTray.Exit"))
                 {
                     bool owner;
                     try { owner = mutex.WaitOne(args.Contains("--fans") ? 8000 : 0); }
@@ -225,7 +239,7 @@ namespace WattTray
                                 Application.Exit();
                             };
                             AppDomain.CurrentDomain.UnhandledException += (s, a) => e.Fans.Restore();
-                            using (var tray = new Tray(e, show, args.Contains("--tray"), args.Contains("--fans")))
+                            using (var tray = new Tray(e, show, args.Contains("--tray"), args.Contains("--fans"), stopEvent))
                                 Application.Run(tray);
                         }
                     }
