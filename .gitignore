@@ -1,0 +1,10 @@
+/bin/
+/obj/
+/dist/
+.vs/
+*.user
+*.db
+*.db-wal
+*.db-shm
+HANDOFF.local.md
+*.log

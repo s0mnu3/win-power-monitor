@@ -1,0 +1,246 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Windows.Forms;
+using System.Drawing;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+namespace WattTray
+{
+    sealed class Engine : IDisposable
+    {
+        public readonly FanHub Fans = new FanHub();
+        public volatile Sample Latest = new Sample();
+        public volatile Options Settings;
+        public volatile string Error = "";
+        public readonly string Path;
+        readonly AutoResetEvent wake = new AutoResetEvent(false);
+        volatile bool stop;
+        Thread thread;
+        public event Action Updated;
+        public Engine(string path)
+        {
+            Path = path;
+            using (var store = new History(path)) Settings = store.Load();
+        }
+        public void Start()
+        {
+            thread = new Thread(Loop) { Name = "WattTray sampler", IsBackground = true };
+            thread.Start();
+        }
+        public void Scan() { Fans.Scan(); wake.Set(); }
+        public void SampleSoon() => wake.Set();
+        void Loop()
+        {
+            while (!stop)
+            {
+                try
+                {
+                    using (var db = new History(Path))
+                    using (var gpu = new Nvidia())
+                    using (var processes = new Processes())
+                    {
+                        var apps = Settings.Apps;
+                        using (var meters = new Meters(apps))
+                        {
+                            Sample previous = null;
+                            while (!stop && apps == Settings.Apps)
+                            {
+                                var settings = Settings;
+                                var now = new Sample { Other = settings.Other };
+                                meters.Read();
+                                gpu.Read();
+                                now.Apps = processes.Read(meters, apps);
+                                now.Conflict = processes.Conflict;
+                                now.Load = processes.Busy;
+                                now.Gpu = gpu.Power;
+                                now.GpuName = gpu.Name;
+                                now.GpuTemp = gpu.Temp;
+                                now.Engines = meters.GpuAvailable;
+                                bool resumed = previous != null && History.SleepBetween(previous, now) > 0;
+                                if (resumed && Fans.Active) Fans.Restore("系统已唤醒，请重新选择通道。");
+                                Fans.Tick(now.Conflict, now.GpuTemp, now.Gpu > 0 || now.GpuName != "GPU");
+                                now.CpuTemp = Fans.CpuTemp;
+                                if (previous != null && !resumed && meters.Package > 0 && meters.Package < 2000)
+                                {
+                                    now.Cpu = meters.Package;
+                                    now.CpuSource = "RAPL";
+                                }
+                                else if (previous != null && !resumed && Fans.CpuPower > 0)
+                                {
+                                    now.Cpu = Fans.CpuPower; now.CpuSource = "LHM";
+                                }
+                                else now.CpuSource = previous == null || resumed ? "等待采样" : "未读到功耗";
+                                double core = meters.Cores > 0 && meters.Cores <= now.Cpu ? meters.Cores : Math.Max(0, now.Cpu - settings.CpuBase);
+                                Processes.Allocate(now.Apps, core, Math.Max(0, now.Gpu - settings.GpuBase));
+                                if (previous != null) db.Record(previous, now, settings);
+                                if (Error != "") EventLog.Note("采集恢复");
+                                Error = "";
+                                Latest = now;
+                                Updated?.Invoke();
+                                int ms = previous == null ? 1000 : Fans.Active ? 2000 : 5000;
+                                previous = now;
+                                if (stop) break;
+                                wake.WaitOne(Math.Max(100, ms - (int)((Host.Ticks - now.Time) * 1000)));
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Fans.Restore("采集异常，已请求恢复主板控制。");
+                    if (Error != ex.Message) EventLog.Note("采集异常 " + ex.GetType().Name);
+                    Error = ex.Message;
+                    Updated?.Invoke();
+                    if (!stop) wake.WaitOne(10000);
+                }
+            }
+        }
+        public void Dispose()
+        {
+            stop = true; wake.Set();
+            if (thread != null) thread.Join();
+            Fans.Dispose(); wake.Dispose();
+        }
+    }
+
+    sealed class Tray : ApplicationContext
+    {
+        readonly Engine engine;
+        readonly NotifyIcon notify;
+        readonly Icon icon;
+        readonly Control dispatch = new Control();
+        readonly RegisteredWaitHandle wait;
+        Dashboard window;
+        string lastNote = "";
+        bool closing;
+        public Tray(Engine e, EventWaitHandle show, bool hidden, bool fanPage)
+        {
+            engine = e;
+            icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("打开 WattTray", null, (s, a) => Open());
+            menu.Items.Add("主板风扇", null, (s, a) => Open(3));
+            menu.Items.Add("恢复主板控制", null, (s, a) => engine.Fans.Restore());
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("退出并停止记录", null, (s, a) => ExitThread());
+            notify = new NotifyIcon { Icon = icon, Visible = true, Text = "WattTray · 正在采样", ContextMenuStrip = menu };
+            notify.MouseClick += (s, a) => { if (a.Button == MouseButtons.Left) Open(); };
+            dispatch.CreateControl();
+            wait = ThreadPool.RegisterWaitForSingleObject(show, (o, b) => Post(() => Open()), null, -1, false);
+            e.Updated += () => Post(Refresh);
+            SystemEvents.PowerModeChanged += Power;
+            SystemEvents.SessionEnding += Ending;
+            if (!hidden) Open(fanPage ? 3 : 0);
+            e.Start();
+        }
+        void Power(object s, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Suspend && engine.Fans.Active) engine.Fans.Restore("进入睡眠，已请求恢复主板控制。");
+        }
+        void Ending(object s, SessionEndingEventArgs e) { if (engine.Fans.Active) engine.Fans.Restore(); }
+        void Post(Action fn)
+        {
+            try { if (!closing) dispatch.BeginInvoke(fn); } catch (InvalidOperationException) { }
+        }
+        void Open(int page = -1)
+        {
+            if (window == null || window.IsDisposed)
+            {
+                window = new Dashboard(engine, icon, ExitThread);
+                window.FormClosed += (s, e) => { window = null; BufferedGraphicsManager.Current.Invalidate(); };
+            }
+            if (page >= 0) window.Navigate(page);
+            window.Show(); window.WindowState = FormWindowState.Normal; window.Activate();
+        }
+        void Refresh()
+        {
+            var s = engine.Latest;
+            string F(double v) => v > 0 ? v.ToString("0.0") + " W" : "—";
+            notify.Text = engine.Error.Length > 0 ? "WattTray · 采集异常，正在重试" : $"CPU  {F(s.Cpu)}    GPU  {F(s.Gpu)}\n{(engine.Fans.Active ? "调速中" : "整机估算")}  {F(s.Watts)}";
+            if (window != null && !window.IsDisposed) window.Reload();
+            engine.Fans.Snapshot(out string note);
+            if (note != lastNote && (note.Contains("失败") || note.Contains("异常") || note.Contains("中断") || note.Contains("未确认")))
+                notify.ShowBalloonTip(5000, "WattTray · 风扇", note, ToolTipIcon.Warning);
+            lastNote = note;
+        }
+        protected override void ExitThreadCore()
+        {
+            if (closing) return;
+            closing = true;
+            SystemEvents.PowerModeChanged -= Power;
+            SystemEvents.SessionEnding -= Ending;
+            wait.Unregister(null);
+            window?.Dispose();
+            notify.Visible = false;
+            notify.ContextMenuStrip.Dispose(); notify.Dispose(); icon.Dispose(); dispatch.Dispose();
+            base.ExitThreadCore();
+        }
+    }
+
+    static class Program
+    {
+        [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr mode);
+        internal static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WattTray");
+        [STAThread]
+        static int Main(string[] args)
+        {
+            SetProcessDpiAwarenessContext(new IntPtr(-4));
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            bool test = args.Contains("--test");
+            try
+            {
+                if (args.Contains("--board-probe")) return BoardProbe.Run();
+#if DEBUG
+                if (args.Contains("--preview")) return Dashboard.Preview();
+#endif
+                if (test) return Checks.Run();
+                if (args.Contains("--probe")) return Checks.Probe();
+                if (args.Contains("--smoke")) return Checks.Smoke();
+                Directory.CreateDirectory(Folder);
+                using (var mutex = new Mutex(false, @"Local\WattTray.Collector"))
+                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\WattTray.Show"))
+                {
+                    bool owner;
+                    try { owner = mutex.WaitOne(args.Contains("--fans") ? 8000 : 0); }
+                    catch (AbandonedMutexException) { owner = true; }
+                    if (!owner) { show.Set(); return 0; }
+                    try
+                    {
+                        EventLog.Enabled = true;
+                        EventLog.Note("WattTray " + Application.ProductVersion + " 启动");
+                        using (var e = new Engine(Path.Combine(Folder, "power.db")))
+                        {
+                            e.Settings.Auto = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", "WattTray", null) is string command && command.IndexOf(Application.ExecutablePath, StringComparison.OrdinalIgnoreCase) >= 0;
+                            EventLog.Note($"电源 {e.Settings.Rated} W {e.Settings.Level} {e.Settings.Volts} V");
+                            Application.ThreadException += (s, a) =>
+                            {
+                                e.Fans.Restore();
+                                MessageBox.Show(a.Exception.Message, "WattTray");
+                                Application.Exit();
+                            };
+                            AppDomain.CurrentDomain.UnhandledException += (s, a) => e.Fans.Restore();
+                            using (var tray = new Tray(e, show, args.Contains("--tray"), args.Contains("--fans")))
+                                Application.Run(tray);
+                        }
+                    }
+                    finally { EventLog.Note("采集结束"); mutex.ReleaseMutex(); }
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                if (test || args.Contains("--preview") || args.Contains("--smoke") || args.Contains("--probe") || args.Contains("--board-probe")) Console.WriteLine(ex);
+                else MessageBox.Show(ex.Message, "WattTray", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
+        }
+    }
+}
+
+

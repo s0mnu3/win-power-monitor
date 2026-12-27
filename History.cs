@@ -1,0 +1,265 @@
+using System;
+using System.Linq;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.IO;
+
+namespace WattTray
+{
+    // Use the SQLite implementation shipped with Windows.
+    sealed class Db : IDisposable
+    {
+        const string Lib = "winsqlite3.dll";
+        [DllImport(Lib, CharSet = CharSet.Unicode)] static extern int sqlite3_open16(string path, out IntPtr db);
+        [DllImport(Lib)] static extern int sqlite3_close(IntPtr db);
+        [DllImport(Lib)] static extern int sqlite3_busy_timeout(IntPtr db, int ms);
+        [DllImport(Lib)] static extern IntPtr sqlite3_errmsg16(IntPtr db);
+        [DllImport(Lib, CharSet = CharSet.Unicode)] static extern int sqlite3_prepare16_v2(IntPtr db, string sql, int n, out IntPtr st, IntPtr tail);
+        [DllImport(Lib)] static extern int sqlite3_bind_double(IntPtr st, int i, double v);
+        [DllImport(Lib, CharSet = CharSet.Unicode)] static extern int sqlite3_bind_text16(IntPtr st, int i, string v, int n, IntPtr copy);
+        [DllImport(Lib)] static extern int sqlite3_step(IntPtr st);
+        [DllImport(Lib)] static extern int sqlite3_reset(IntPtr st);
+        [DllImport(Lib)] static extern int sqlite3_finalize(IntPtr st);
+        [DllImport(Lib)] static extern double sqlite3_column_double(IntPtr st, int i);
+        [DllImport(Lib)] static extern IntPtr sqlite3_column_text16(IntPtr st, int i);
+        IntPtr db;
+        readonly Dictionary<string, IntPtr> statements = new Dictionary<string, IntPtr>();
+        public Db(string path)
+        {
+            Check(sqlite3_open16(path, out db));
+            sqlite3_busy_timeout(db, 2000);
+        }
+        void Check(int rc)
+        {
+            if (rc != 0) throw new IOException(Marshal.PtrToStringUni(sqlite3_errmsg16(db)) + " (" + rc + ")");
+        }
+        public readonly struct Row
+        {
+            readonly IntPtr st;
+            public Row(IntPtr s) { st = s; }
+            public double this[int i] => sqlite3_column_double(st, i);
+            public string Text(int i) => Marshal.PtrToStringUni(sqlite3_column_text16(st, i));
+        }
+        public void Exec(string sql, params object[] args) => Each(sql, null, args);
+        public void Each(string sql, Action<Row> read, params object[] args)
+        {
+            if (!statements.TryGetValue(sql, out IntPtr s))
+            {
+                Check(sqlite3_prepare16_v2(db, sql, -1, out s, IntPtr.Zero));
+                statements.Add(sql, s);
+            }
+            try
+            {
+                for (int i = 0; i < args.Length; i++)
+                    Check(args[i] is string str ? sqlite3_bind_text16(s, i + 1, str, -1, new IntPtr(-1)) :
+                          sqlite3_bind_double(s, i + 1, Convert.ToDouble(args[i])));
+                int rc;
+                while ((rc = sqlite3_step(s)) == 100) read?.Invoke(new Row(s));
+                if (rc != 101) Check(rc);
+            }
+            finally { sqlite3_reset(s); }
+        }
+        public void Dispose() { foreach (var s in statements.Values) sqlite3_finalize(s); sqlite3_close(db); }
+    }
+
+    sealed class Options
+    {
+        public double Rate = .60, Rated = 850, Other = 25, Sleep = 2.5, GpuBase = 15, CpuBase = 25;
+        public bool Wall = true, Auto, Dark;
+        public bool Apps = true, Use115 = false;
+        public int Grade = 4;
+        public string Level => Supply.Grades[Grade];
+        public int Volts => Use115 ? 115 : 230;
+        public double Input(double dc) => Supply.Input(dc, Rated, Grade, Use115);
+        public Options Copy() => (Options)MemberwiseClone();
+    }
+    sealed class Sample
+    {
+        public DateTimeOffset At = DateTimeOffset.Now;
+        public double Time = Host.Ticks, Awake = Host.Awake;
+        public double Cpu, Gpu, CpuTemp, GpuTemp, Load, Other;
+        public string CpuSource = "等待采样", GpuName = "GPU";
+        public bool Engines, Conflict;
+        public double Watts => Cpu + Gpu + Other;
+        public double Input;
+        public Dictionary<string, Share> Apps = new Dictionary<string, Share>();
+    }
+    sealed class Total
+    {
+        public double Cpu, Gpu, Other, Active, Sleep, SleepWh, Peak, CpuSec, GpuSec;
+        public double AcRun, AcSleep, AcPeak;
+        public double Ac => AcRun + AcSleep;
+        public double Running => Cpu + Gpu + Other;
+        public double All => Running + SleepWh;
+        public double Average => Active > 0 ? Running * 3600 / Active : 0;
+        public double SleepAvg => Sleep > 0 ? SleepWh * 3600 / Sleep : 0;
+        public bool Has => Active + Sleep > 0;
+        public void Add(Total v)
+        {
+            AcRun += v.AcRun; AcSleep += v.AcSleep; AcPeak = Math.Max(AcPeak, v.AcPeak);
+            Cpu += v.Cpu; Gpu += v.Gpu; Other += v.Other; Active += v.Active; Sleep += v.Sleep;
+            SleepWh += v.SleepWh; Peak = Math.Max(Peak, v.Peak); CpuSec += v.CpuSec; GpuSec += v.GpuSec;
+        }
+        public static Total Sum(IEnumerable<Total> groups)
+        {
+            var total = new Total(); foreach (var g in groups) total.Add(g); return total;
+        }
+    }
+
+    sealed class History : IDisposable
+    {
+        internal readonly Db db;
+        public History(string path)
+        {
+            db = new Db(path);
+            db.Exec("PRAGMA journal_mode=WAL");
+            db.Exec("PRAGMA synchronous=NORMAL");
+            db.Exec("PRAGMA cache_size=-512");
+            db.Exec("CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY,lo INTEGER,mid INTEGER,hi INTEGER,fixed INTEGER,manual INTEGER)");
+            db.Exec("CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY, value REAL)");
+            db.Exec("CREATE TABLE IF NOT EXISTS samples(ts INTEGER PRIMARY KEY,cpu REAL,gpu REAL,other REAL,ct REAL,gt REAL,input REAL)");
+            db.Exec("CREATE TABLE IF NOT EXISTS hours(h INTEGER PRIMARY KEY,cpu REAL,gpu REAL,other REAL,active REAL,sleep REAL,sleepwh REAL,peak REAL,cs REAL,gs REAL,acRun REAL,acSleep REAL,acPeak REAL)");
+            db.Exec("CREATE TABLE IF NOT EXISTS apps(h INTEGER,name TEXT COLLATE NOCASE,cpu REAL,gpu REAL,PRIMARY KEY(h,name)) WITHOUT ROWID");
+            db.Exec("CREATE TABLE IF NOT EXISTS sleeps(ts INTEGER PRIMARY KEY,seconds REAL,wh REAL)");
+        }
+        public Options Load()
+        {
+            var o = new Options();
+            db.Each("SELECT key,value FROM prefs", r =>
+            {
+                var f = typeof(Options).GetField(r.Text(0));
+                if (f != null) f.SetValue(o, Convert.ChangeType(r[1], f.FieldType));
+            });
+            if (o.Grade < 0 || o.Grade >= Supply.Grades.Length) o.Grade = 4;
+            if (o.Rated < 300 || o.Rated > 2500) o.Rated = 850;
+            return o;
+        }
+        public void Save(Options o)
+        {
+            Transaction(() =>
+            {
+                foreach (var f in typeof(Options).GetFields())
+                    db.Exec("INSERT OR REPLACE INTO prefs VALUES(?,?)", f.Name, f.GetValue(o));
+            });
+        }
+        void Transaction(Action action)
+        {
+            db.Exec("BEGIN IMMEDIATE");
+            try { action(); db.Exec("COMMIT"); }
+            catch { db.Exec("ROLLBACK"); throw; }
+        }
+        long cleaned;
+        internal static long Key(DateTime d) => d.Year * 1000000L + d.Month * 10000 + d.Day * 100 + d.Hour;
+        internal static double SleepBetween(Sample a, Sample b)
+        {
+            double diff = b.Time - a.Time - (b.Awake - a.Awake);
+            return diff > 1 ? Math.Min(diff, b.Time - a.Time) : 0;
+        }
+        public void Record(Sample a, Sample b, Options o)
+        {
+            double seconds = b.Time - a.Time, sleep = SleepBetween(a, b);
+            double active = seconds - sleep;
+            if (seconds <= 0 || Math.Abs((b.At - a.At).TotalSeconds - seconds) > 3) return;
+            long stamp = b.At.ToUnixTimeSeconds();
+            Transaction(() =>
+            {
+                if (stamp >= cleaned)
+                {
+                    db.Exec("DELETE FROM samples WHERE ts<?", stamp - 14 * 86400);
+                    cleaned = stamp + 3600;
+                }
+                if (sleep > 0)
+                {
+                    db.Exec("INSERT OR REPLACE INTO sleeps VALUES(?,?,?)", stamp, sleep, sleep * o.Sleep / 3600);
+                    Split(b.At.AddSeconds(-seconds), sleep, (h, s) => WriteHour(h, 0, s, b, o));
+                }
+                if (active <= 0 || active > 20 || (b.Cpu == 0 && b.Gpu == 0)) return;
+                db.Exec("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?,?)", stamp, b.Cpu, b.Gpu, b.Other, b.CpuTemp, b.GpuTemp, o.Input(b.Watts));
+                Split(b.At.AddSeconds(-active), active, (h, s) => WriteHour(h, s, 0, b, o));
+            });
+        }
+        // Advance on the UTC timeline, then bucket by local clock. Repeated hours are combined.
+        internal static void Split(DateTimeOffset start, double seconds, Action<long, double> put)
+        {
+            while (seconds > .000001)
+            {
+                var d = start.LocalDateTime;
+                double duration = Math.Min(seconds, (TimeSpan.TicksPerHour - d.Ticks % TimeSpan.TicksPerHour) / (double)TimeSpan.TicksPerSecond);
+                put(Key(d), duration);
+                seconds -= duration;
+                start = start.AddTicks((long)Math.Round(duration * TimeSpan.TicksPerSecond));
+            }
+        }
+        void WriteHour(long h, double active, double sleep, Sample b, Options o)
+        {
+            double k = active / 3600;
+            db.Exec(@"INSERT INTO hours VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(h) DO UPDATE SET
+                cpu=cpu+excluded.cpu,gpu=gpu+excluded.gpu,other=other+excluded.other,active=active+excluded.active,
+                sleep=sleep+excluded.sleep,sleepwh=sleepwh+excluded.sleepwh,peak=max(peak,excluded.peak),
+                cs=cs+excluded.cs,gs=gs+excluded.gs,acRun=acRun+excluded.acRun,acSleep=acSleep+excluded.acSleep,
+                acPeak=max(acPeak,excluded.acPeak)", h, b.Cpu * k, b.Gpu * k, b.Other * k, active, sleep, sleep * o.Sleep * Supply.StandbyEfficiency / 3600,
+                active > 0 ? b.Watts : 0, b.Cpu > 0 ? active : 0, b.Gpu > 0 ? active : 0,
+                o.Input(b.Watts) * k, sleep * o.Sleep / 3600, active > 0 ? o.Input(b.Watts) : 0);
+            if (active > 0 && o.Apps)
+                foreach (var pair in b.Apps)
+                    if (pair.Value.Sum > 0) db.Exec(@"INSERT INTO apps VALUES(?,?,?,?) ON CONFLICT(h,name)
+                        DO UPDATE SET cpu=cpu+excluded.cpu,gpu=gpu+excluded.gpu", h, pair.Key, pair.Value.Cpu * k, pair.Value.Gpu * k);
+        }
+        static Total[] Empty(int count) => Enumerable.Range(0, count).Select(_ => new Total()).ToArray();
+        public Total[] Range(DateTime start, int days, bool hourly = false)
+        {
+            start = start.Date;
+            var result = Empty(days * (hourly ? 24 : 1));
+            db.Each("SELECT * FROM hours WHERE h>=? AND h<?", r =>
+            {
+                long h = (long)r[0];
+                var d = new DateTime((int)(h / 1000000), (int)(h / 10000 % 100), (int)(h / 100 % 100));
+                int day = (d - start).Days;
+                result[hourly ? day * 24 + (int)(h % 100) : day].Add(new Total
+                {
+                    Cpu = r[1],
+                    Gpu = r[2],
+                    Other = r[3],
+                    Active = r[4],
+                    Sleep = r[5],
+                    SleepWh = r[6],
+                    Peak = r[7],
+                    CpuSec = r[8],
+                    GpuSec = r[9],
+                    AcRun = r[10],
+                    AcSleep = r[11],
+                    AcPeak = r[12]
+                });
+            }, Key(start), Key(start.AddDays(days)));
+            return result;
+        }
+        public List<Sample> Recent()
+        {
+            var data = new List<Sample>();
+            db.Each("SELECT ts,cpu,gpu,other,input FROM samples WHERE ts>=? ORDER BY ts", r =>
+                data.Add(new Sample { At = DateTimeOffset.FromUnixTimeSeconds((long)r[0]), Cpu = r[1], Gpu = r[2], Other = r[3], Input = r[4] }),
+                DateTimeOffset.Now.ToUnixTimeSeconds() - 900);
+            return data;
+        }
+        public Dictionary<string, Share> Ranking(DateTime from, DateTime until)
+        {
+            var data = new Dictionary<string, Share>();
+            db.Each("SELECT name,sum(cpu),sum(gpu) FROM apps WHERE h>=? AND h<? GROUP BY name", r =>
+                data[r.Text(0)] = new Share { Cpu = r[1], Gpu = r[2] }, Key(from), Key(until));
+            return data;
+        }
+        public Total[] Trend(string name, DateTime start)
+        {
+            var result = Empty(168);
+            db.Each("SELECT h,cpu,gpu FROM apps WHERE name=? AND h>=? AND h<?", r =>
+            {
+                long h = (long)r[0];
+                var d = new DateTime((int)(h / 1000000), (int)(h / 10000 % 100), (int)(h / 100 % 100));
+                result[(d - start).Days * 24 + (int)(h % 100)] = new Total { Cpu = r[1], Gpu = r[2], Active = 1 };
+            }, name, Key(start), Key(start.AddDays(7)));
+            return result;
+        }
+        public void Dispose() => db.Dispose();
+    }
+}
+
