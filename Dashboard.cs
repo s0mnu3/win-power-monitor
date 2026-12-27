@@ -180,10 +180,10 @@ namespace WattTray
             T(O.Dark ? "浅色模式" : "深色模式", 61, H - 155, 100, 15, ink, false, 0, 44);
             Hit(14, H - 155, 152, 44, FlipTheme);
             Line(23, H - 95, 157, H - 95, line);
-            bool error = engine.Error != "", active = engine.Fans.Active;
-            var status = error ? orange : teal;
+            bool error = engine.Error != "", active = engine.Fans.Active, paused = engine.Fans.GamePaused;
+            var status = error ? orange : paused ? blue : teal;
             Dot(31, H - 63, 8, Alpha(status, 28)); Dot(31, H - 63, 4, status);
-            T(error ? "采集重试中" : active ? "调速中 · 2 秒" : "采集中 · 5 秒", 46, H - 76, 125, 14, status, true);
+            T(error ? "采集重试中" : active ? "调速中 · 2 秒" : paused ? "游戏交还主板" : "采集中 · 5 秒", 46, H - 76, 125, 14, status, true);
             T("更新于 " + S.At.LocalDateTime.ToString("HH:mm:ss"), 23, H - 50, 148, 13, muted);
             if (error) Hit(14, H - 92, 150, 87, null, engine.Error);
         }

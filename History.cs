@@ -67,7 +67,8 @@ namespace WattTray
         public double Rate = .60, Rated = 850, Other = 25, Sleep = 2.5, GpuBase = 15, CpuBase = 25;
         public bool Wall = true, Auto, Dark;
         public bool Apps = true, Use115 = false;
-        public int Grade = 4;
+        public int Grade = 4, GameMode = 2, GameGpuPct = 35;
+        public double GameGpuWatts = 75;
         public string Level => Supply.Grades[Grade];
         public int Volts => Use115 ? 115 : 230;
         public double Input(double dc) => Supply.Input(dc, Rated, Grade, Use115);
@@ -79,7 +80,8 @@ namespace WattTray
         public double Time = Host.Ticks, Awake = Host.Awake;
         public double Cpu, Gpu, CpuTemp, GpuTemp, Load, Other;
         public string CpuSource = "等待采样", GpuName = "GPU";
-        public bool Engines, Conflict;
+        public bool Engines, Conflict, GameFull;
+        public int GpuUtil = -1;
         public double Watts => Cpu + Gpu + Other;
         public double Input;
         public GpuFan[] GpuFans = Array.Empty<GpuFan>();
@@ -138,6 +140,9 @@ namespace WattTray
             });
             if (o.Grade < 0 || o.Grade >= Supply.Grades.Length) o.Grade = 4;
             if (o.Rated < 300 || o.Rated > 2500) o.Rated = 850;
+            if (o.GameMode < 0 || o.GameMode > 2) o.GameMode = 2;
+            if (o.GameGpuPct < 15 || o.GameGpuPct > 95) o.GameGpuPct = 35;
+            if (o.GameGpuWatts < 40 || o.GameGpuWatts > 350) o.GameGpuWatts = 75;
             return o;
         }
         public void Save(Options o)

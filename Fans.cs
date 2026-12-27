@@ -71,6 +71,7 @@ namespace WattTray
         readonly Dictionary<string, IControl> controls = new Dictionary<string, IControl>();
         readonly Dictionary<string, double> downSince = new Dictionary<string, double>();
         readonly Dictionary<string, double> spinUntil = new Dictionary<string, double>();
+        readonly Dictionary<string, FanPlan> pausedPlans = new Dictionary<string, FanPlan>();
         Computer pc;
         System.Threading.Timer watchdog;
         void CheckTimeout(object _)
@@ -82,13 +83,25 @@ namespace WattTray
             }
             finally { System.Threading.Monitor.Exit(gate); }
         }
-        double nextScan, lastTick;
+        double nextScan, lastTick, highSince, calmSince;
         readonly HashSet<string> restoring = new HashSet<string>();
         bool requested, rescan;
         int misses;
         string note = "";
         public volatile bool Active;
+        public volatile bool GamePaused;
         public volatile bool Scanning;
+        public const int ResumeCooldownSeconds = 30;
+        public static bool IsHighGpuOrGame(bool fullscreenGame, int gpuUtil, double gpuWatts, int pctLimit, double wattsLimit) =>
+            fullscreenGame || (gpuUtil >= 0 && gpuUtil >= pctLimit) || (gpuWatts > 0 && gpuWatts >= wattsLimit);
+        public static bool IsCalmGpu(bool fullscreenGame, int gpuUtil, double gpuWatts, int pctLimit, double wattsLimit)
+        {
+            int calmPct = Math.Min(pctLimit - 5, Math.Max(12, pctLimit - 15));
+            double calmWatts = Math.Min(wattsLimit - 5, Math.Max(48, wattsLimit - 15));
+            return !fullscreenGame &&
+                   (gpuUtil < 0 || gpuUtil < calmPct) &&
+                   (gpuWatts <= 0 || gpuWatts < calmWatts);
+        }
         public double CpuTemp { get; private set; }
         public double CpuPower { get; private set; }
         public static bool Driver
@@ -192,7 +205,7 @@ namespace WattTray
                 }
             }
         }
-        public void Tick(bool conflict, double gpuTemp, bool gpuExpected)
+        public void Tick(bool conflict, double gpuTemp, bool gpuExpected, bool fullscreenGame = false, int gpuUtil = -1, double gpuWatts = 0, int gameMode = 0, int gameGpuPct = 35, double gameGpuWatts = 75)
         {
             lock (gate)
             {
@@ -202,7 +215,7 @@ namespace WattTray
                 {
                     if (!Host.Admin || conflict || !Driver)
                     {
-                        bool wasActive = Active;
+                        bool wasActive = Active || GamePaused;
                         if (pc != null) CloseHardware();
                         note = wasActive ? "检测到冲突或驱动异常，已请求交还主板。" : conflict ? "请先完全退出 FanControl 或 SpeedFan。" : !Host.Admin ? "请以管理员身份运行后检测主板。" : "未检测到 PawnIO 驱动。";
                         return;
@@ -223,13 +236,74 @@ namespace WattTray
                             note = "未确认自动模式恢复，请检查散热与 BIOS 设置。";
                         else restoring.Remove(key);
                     }
+                    bool highNow = gameMode > 0 && IsHighGpuOrGame(fullscreenGame, gpuUtil, gpuWatts, gameGpuPct, gameGpuWatts);
+                    if (highNow) { if (highSince == 0) highSince = now; }
+                    else highSince = 0;
+                    if (Active && gameMode > 0 && (fullscreenGame || (highSince > 0 && now - highSince >= 4)))
+                    {
+                        if (gameMode == 2)
+                        {
+                            pausedPlans.Clear();
+                            foreach (var c in channels.Values.Where(x => x.Plan != null)) pausedPlans[c.Key] = c.Plan;
+                            GamePaused = pausedPlans.Count > 0;
+                            calmSince = 0;
+                        }
+                        else { pausedPlans.Clear(); GamePaused = false; }
+                        string reason = fullscreenGame ? "检测到全屏 3D 游戏" : "检测到显卡高负载";
+                        EventLog.Note(reason + (GamePaused ? "，已暂交主板（退出后自动恢复）" : "，已自动交还主板控制"));
+                        Restore(reason + (GamePaused ? $"，已交还主板（退出低载 {ResumeCooldownSeconds} 秒后自动恢复）。" : "，已自动交还主板控制。"), GamePaused);
+                        return;
+                    }
+                    if (GamePaused)
+                    {
+                        if (gameMode != 2 || pausedPlans.Count == 0) { pausedPlans.Clear(); GamePaused = false; calmSince = 0; }
+                        else if (IsCalmGpu(fullscreenGame, gpuUtil, gpuWatts, gameGpuPct, gameGpuWatts) && CpuTemp > 0 && (!gpuExpected || gpuTemp > 0))
+                        {
+                            if (calmSince == 0) calmSince = now;
+                            double elapsed = now - calmSince;
+                            if (elapsed >= ResumeCooldownSeconds)
+                            {
+                                bool resumedAny = false;
+                                foreach (var kv in pausedPlans.ToArray())
+                                {
+                                    if (!channels.TryGetValue(kv.Key, out var ch) || !ch.Writable) continue;
+                                    if (ch.Rpm <= 0 && ch.LastRpm <= 0) continue;
+                                    restoring.Remove(kv.Key);
+                                    if (ch.FirmwareAuto) ch.WasAuto = true;
+                                    ch.Plan = kv.Value;
+                                    Write(ch, kv.Value.Target(Math.Max(CpuTemp, gpuTemp)));
+                                    resumedAny = true;
+                                }
+                                pausedPlans.Clear(); GamePaused = false; calmSince = 0; highSince = 0;
+                                if (resumedAny)
+                                {
+                                    Active = true;
+                                    if (watchdog == null) watchdog = new System.Threading.Timer(CheckTimeout, null, 2000, 2000);
+                                    EventLog.Note("游戏或高载结束，已自动恢复风扇方案");
+                                    note = "显卡已恢复低载，已自动恢复风扇方案。";
+                                    return;
+                                }
+                                note = "未能自动恢复风扇方案，请检查转速并重新应用。";
+                            }
+                            else
+                            {
+                                int leftSec = Math.Max(1, (int)Math.Ceiling(ResumeCooldownSeconds - elapsed));
+                                note = $"显卡已回落低载，{leftSec} 秒后自动恢复风扇方案…";
+                            }
+                        }
+                        else
+                        {
+                            calmSince = 0;
+                            if (!note.StartsWith("检测到")) note = $"游戏或显卡高载中，已交还主板（低载 {ResumeCooldownSeconds} 秒后自动恢复）。";
+                        }
+                    }
                     bool intentionalStop = channels.Values.Any(c => c.Controlled && c.Target < Channel.SpinCheckDuty);
                     bool lost = (!intentionalStop && !channels.Values.Any(c => c.Rpm > 0)) ||
                                 channels.Values.Any(c => !c.Controlled && c.LastRpm > 0 && !c.Ready && c.Rpm <= 0);
                     misses = lost ? misses + 1 : 0;
-                    if (!Active && misses >= 3 && now >= nextScan) rescan = true;
-                    if (!Active && lost && misses >= 3 && restoring.Count == 0) note = "部分转速信号缺失，将每分钟重新检测。";
-                    if (!lost && !Active && (note.StartsWith("部分") || note.StartsWith("只读"))) note = "已检测到转速信号 · 主板自动控制";
+                    if (!Active && !GamePaused && misses >= 3 && now >= nextScan) rescan = true;
+                    if (!Active && !GamePaused && lost && misses >= 3 && restoring.Count == 0) note = "部分转速信号缺失，将每分钟重新检测。";
+                    if (!lost && !Active && !GamePaused && (note.StartsWith("部分") || note.StartsWith("只读"))) note = "已检测到转速信号 · 主板自动控制";
                     foreach (var c in channels.Values.Where(x => x.Plan != null))
                     {
                         bool grace = spinUntil.TryGetValue(c.Key, out double until) && now < until;
@@ -279,6 +353,9 @@ namespace WattTray
                     if (System.Diagnostics.Process.GetProcessesByName("FanControl").Length != 0 ||
                        System.Diagnostics.Process.GetProcessesByName("SpeedFan").Length != 0) return false;
                     if (c.Plan == null && c.FirmwareAuto) c.WasAuto = true;
+                    pausedPlans.Remove(key);
+                    if (pausedPlans.Count == 0) GamePaused = false;
+                    highSince = 0; calmSince = 0;
                     c.Plan = plan; Active = true;
                     if (watchdog == null) watchdog = new System.Threading.Timer(CheckTimeout, null, 2000, 2000);
                     downSince.Remove(key);
@@ -290,7 +367,7 @@ namespace WattTray
                 catch (Exception ex) { Restore("应用失败。" + ex.Message); return false; }
             }
         }
-        public void Restore(string message = "已请求恢复主板自动控制。")
+        public void Restore(string message = "已请求恢复主板自动控制。", bool keepPaused = false)
         {
             lock (gate)
             {
@@ -305,7 +382,8 @@ namespace WattTray
                     catch { failed = true; }
                     c.Plan = null; c.Target = -1; c.WasAuto = false;
                 }
-                if (Active) EventLog.Note(failed ? "请求恢复风扇控制失败" : "已请求交还主板控制");
+                if (Active && !keepPaused) EventLog.Note(failed ? "请求恢复风扇控制失败" : "已请求交还主板控制");
+                if (!keepPaused) { pausedPlans.Clear(); GamePaused = false; calmSince = 0; }
                 downSince.Clear(); spinUntil.Clear(); Active = false;
                 watchdog?.Dispose(); watchdog = null;
                 note = failed ? "恢复失败，请立即检查散热并重启。" : message;
@@ -313,7 +391,7 @@ namespace WattTray
         }
         void CloseHardware()
         {
-            if (Active) Restore();
+            if (Active || GamePaused) Restore();
             controls.Clear();
             foreach (var c in channels.Values) { c.Rpm = c.Percent = -1; c.Writable = false; }
             CpuTemp = CpuPower = 0;

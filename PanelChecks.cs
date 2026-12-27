@@ -59,6 +59,11 @@ namespace WattTray
             db.SaveFanName("GPU|gpu/0", "");
             Reload(); Render();
             check(fans[0].DisplayName == "显卡风扇", "resetting fan name restores hardware label");
+            // Switch game/GPU handback strategy segment and verify persistence.
+            Click(X + 60, BottomEdge - 114);
+            check(O.GameMode == 0 && db.Load().GameMode == 0, "game handback mode persists off");
+            Click(X + Content * 42 / 100 - 60, BottomEdge - 114);
+            check(O.GameMode == 2 && db.Load().GameMode == 2, "game handback mode persists auto-resume");
             S.Apps["Browser.exe"] = new Share { Cpu = 7, Gpu = 1 };
             S.Apps["Renderer.exe"] = new Share { Cpu = 1, Gpu = 5 };
             Navigate(2); Render();

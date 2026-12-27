@@ -94,6 +94,10 @@ namespace WattTray
                     Assert(store.FanNames()[channel.StorageId] == "CPU 散热器", "custom fan rename persisted");
                     store.SaveFanName(channel.StorageId, "   ");
                     Assert(!store.FanNames().ContainsKey(channel.StorageId), "empty fan rename clears override");
+                    Assert(!FanHub.IsHighGpuOrGame(false, 9, 48, 35, 75) && FanHub.IsCalmGpu(false, 9, 48, 35, 75), "browser scrolling does not trigger game handback");
+                    Assert(FanHub.IsHighGpuOrGame(true, 5, 40, 35, 75) && FanHub.IsHighGpuOrGame(false, 40, 50, 35, 75) && FanHub.IsHighGpuOrGame(false, 10, 85, 35, 75), "fullscreen 3D or high GPU load triggers handback");
+                    Assert(!FanHub.IsCalmGpu(false, 25, 50, 35, 75) && !FanHub.IsCalmGpu(false, 10, 65, 35, 75), "game resume hysteresis prevents loading screen flapping");
+                    Assert(new Options().GameMode == 2, "default game fan policy is auto-resume");
                     Assert(new SafeDefaults().GetValue("/lpc/control/1/control/value", "0") == "100", "control initialization duty");
                 }
                 using (var engine = new Engine(path))

@@ -84,6 +84,47 @@ namespace WattTray
             }
         }
 
+        void EditGameThreshold()
+        {
+            using (var form = new Form
+            {
+                Text = "游戏 / 显卡高载触发阈值",
+                StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MinimizeBox = false,
+                MaximizeBox = false,
+                ShowInTaskbar = false,
+                ClientSize = new Size(370, 176),
+                Font = new Font("Microsoft YaHei UI", 9.5f)
+            })
+            {
+                var info = new Label
+                {
+                    Left = 20,
+                    Top = 14,
+                    Width = 330,
+                    Height = 36,
+                    Text = "检测到全屏 3D 游戏，或满足以下任一显卡阈值持续 4 秒，即自动将风扇交还主板 BIOS 控制：",
+                    ForeColor = Color.FromArgb(95, 112, 130)
+                };
+                var pLabel = new Label { Left = 20, Top = 58, Width = 155, Height = 22, Text = "显卡占用率 ≥ (%)" };
+                var wLabel = new Label { Left = 195, Top = 58, Width = 155, Height = 22, Text = "显卡功耗 ≥ (W)" };
+                var pInput = new NumericUpDown { Minimum = 15, Maximum = 95, Value = O.GameGpuPct, Left = 20, Top = 84, Width = 155 };
+                var wInput = new NumericUpDown { Minimum = 40, Maximum = 350, Value = (decimal)O.GameGpuWatts, Left = 195, Top = 84, Width = 155 };
+                var cancel = new Button { Left = 162, Top = 128, Width = 90, Height = 32, Text = "取消", DialogResult = DialogResult.Cancel };
+                var ok = new Button { Left = 260, Top = 128, Width = 90, Height = 32, Text = "保存", DialogResult = DialogResult.OK };
+                form.Controls.AddRange(new Control[] { info, pLabel, wLabel, pInput, wInput, cancel, ok });
+                form.AcceptButton = ok; form.CancelButton = cancel;
+                if (form.ShowDialog(this) == DialogResult.OK)
+                {
+                    var o = O.Copy();
+                    o.GameGpuPct = (int)pInput.Value;
+                    o.GameGpuWatts = (double)wInput.Value;
+                    Save(o);
+                }
+            }
+        }
+
         internal void ApplyFanNames(Channel[] list)
         {
             if (list == null || list.Length == 0) return;
@@ -455,49 +496,54 @@ namespace WattTray
             bool blocked = S.Conflict || !driver;
             string boardTitle = Host.Board + (S.GpuName != "GPU" ? "  ·  " + S.GpuName.Replace("NVIDIA GeForce ", "GeForce ") : "");
             T(boardTitle, X + 123, 28, Content - 455, 14, muted);
-            Button("全部交还主板", RightEdge - 310, 22, 137, engine.Fans.Active ? new Action(() => { engine.Fans.Restore(); Reload(); }) : null);
+            Button("全部交还主板", RightEdge - 310, 22, 137, (engine.Fans.Active || engine.Fans.GamePaused) ? new Action(() => { engine.Fans.Restore(); Reload(); }) : null);
             Action scan = null;
             if (!blocked && !engine.Fans.Active && !engine.Fans.Scanning) scan = Host.Admin ? new Action(engine.Scan) : Elevate;
             Button(Host.Admin ? "重新检测主板" : "管理员检测主板", RightEdge - 162, 22, 162, scan, true);
 
             int left = Content * 42 / 100, x = X + left + 16, w = Content - left - 16, h = BottomEdge - BodyY;
             Card(X, BodyY, left, h); Card(x, BodyY, w, h);
-            T("风扇通道", X + 18, BodyY + 16, 115, 17, ink, true);
+            T("风扇通道", X + 18, BodyY + 16, 86, 17, ink, true);
+            if (fans.Length > 5)
+            {
+                Button("", X + 104, BodyY + 15, 28, fanSkip >= 5 ? new Action(() => fanSkip -= 5) : null, h: 28, icon: "left");
+                Button("", X + 136, BodyY + 15, 28, fanSkip + 5 < fans.Length ? new Action(() => fanSkip += 5) : null, h: 28, icon: "right");
+            }
             int boardSpin = fans.Count(c => !c.IsGpu && c.Rpm > 0), boardAll = fans.Count(c => !c.IsGpu), gpuAll = fans.Count(c => c.IsGpu);
             string summary = boardAll > 0 && gpuAll > 0 ? $"主板 {boardSpin}/{boardAll} 路  ·  显卡 {gpuAll} 路"
                 : gpuAll > 0 ? $"显卡 {gpuAll} 路  ·  主板待检测"
                 : $"{boardSpin} 路有效转速";
-            T(summary, X + 132, BodyY + 16, left - 150, 13, teal, true, 2);
+            T(summary, X + (fans.Length > 5 ? 168 : 112), BodyY + 16, left - (fans.Length > 5 ? 186 : 130), 13, teal, true, 2);
             Line(X + 18, BodyY + 58, X + left - 18, BodyY + 58, line);
 
             if (fans.Length == 0)
             {
                 string reason = S.Conflict ? "检测到其他控扇程序" : !driver ? "未检测到 PawnIO" : !Host.Admin ? "需要管理员权限检测主板" : engine.Fans.Scanning ? "正在探测主板…" : "尚未发现风扇通道";
                 string action = S.Conflict ? "请先退出 FanControl 或 SpeedFan。" : !driver ? "请从 pawnio.eu 获取官方驱动。" : !Host.Admin ? "在右上方授权后即可检测主板风扇。" : "请检查 BIOS 风扇设置，程序会自动重试。";
-                int center = BodyY + h / 2 - 60;
-                Dot(X + left / 2, center, 39, tint); IconAt("fan", X + left / 2 - 22, center - 22, 44, teal);
-                T(reason, X + 14, center + 63, left - 28, 18, ink, true, 1);
-                T(action, X + 10, center + 102, left - 20, 14, muted, false, 1);
-                T("检测不会自动接管风扇", X + 12, center + 132, left - 24, 14, muted, false, 1);
+                int center = BodyY + 190;
+                Dot(X + left / 2, center, 36, tint); IconAt("fan", X + left / 2 - 20, center - 20, 40, teal);
+                T(reason, X + 14, center + 54, left - 28, 17, ink, true, 1);
+                T(action, X + 10, center + 88, left - 20, 13, muted, false, 1);
+                T("检测不会自动接管风扇", X + 12, center + 114, left - 24, 13, muted, false, 1);
             }
 
-            int step = (h - 194) / 5;
+            int step = (h - 266) / 5;
             int shown = Math.Min(fans.Length, fanSkip + 5) - fanSkip;
             for (int i = fanSkip; i < Math.Min(fans.Length, fanSkip + 5); i++)
             {
-                var c = fans[i]; int y = BodyY + 70 + (i - fanSkip) * step;
+                var c = fans[i]; int y = BodyY + 68 + (i - fanSkip) * step;
                 bool on = c.Key == fanKey;
-                int rowH = step - 8;
+                int rowH = step - 7;
                 if (on || Over(X + 12, y, left - 24, rowH)) Box(X + 12, y, left - 24, rowH, on ? tint : soft, 10);
                 Color tagColor = c.IsGpu ? orange : teal;
                 IconAt("fan", X + 23, y + rowH / 2 - 12, 24, c.IsGpu ? orange : (on ? teal : muted));
-                Badge(c.SourceTag, X + 55, y + rowH / 2 - 25, 38, 20, tagColor, Alpha(tagColor, O.Dark ? 42 : 26));
-                T(c.DisplayName, X + 99, y + rowH / 2 - 29, left - 224, 15, ink, true, 0, 28);
+                Badge(c.SourceTag, X + 55, y + rowH / 2 - 23, 38, 20, tagColor, Alpha(tagColor, O.Dark ? 42 : 26));
+                T(c.DisplayName, X + 99, y + rowH / 2 - 27, left - 224, 15, ink, true, 0, 28);
                 string reading = c.IsGpu
                     ? (c.Rpm >= 0 ? $"{c.Rpm} RPM" : c.Percent >= 0 ? $"{c.Percent}%" : "只读")
                     : (c.Rpm >= 0 ? $"{c.Rpm} RPM" : "无信号");
                 bool hasNum = c.Rpm >= 0 || (c.IsGpu && c.Percent >= 0);
-                T(reading, X + left - 126, y + rowH / 2 - 29, 104, 15, on ? tagColor : ink, true, 2, 28, hasNum);
+                T(reading, X + left - 126, y + rowH / 2 - 27, 104, 15, on ? tagColor : ink, true, 2, 28, hasNum);
 
                 string state = c.IsGpu
                     ? (c.Rpm == 0 && c.Percent <= 0 ? "显卡自动 · 低温停转" : c.Percent >= 0 ? $"显卡自动 · {c.Percent}%" : "显卡固件自动")
@@ -511,25 +557,30 @@ namespace WattTray
 
             if (fans.Length > 0 && boardAll == 0 && shown < 4)
             {
-                int ny = BodyY + 76 + shown * step;
-                Box(X + 14, ny, left - 28, 78, soft, 10);
+                int ny = BodyY + 74 + shown * step;
+                Box(X + 14, ny, left - 28, 72, soft, 10);
                 string boardHintTitle = S.Conflict ? "主板风扇：检测到 FanControl / SpeedFan 冲突"
                     : !driver ? "主板风扇：未检测到 PawnIO 驱动"
                     : !Host.Admin ? "主板风扇：授权管理员权限后可检测与调速"
                     : "主板风扇：正在检测 Super I/O 通道…";
-                T(boardHintTitle, X + 28, ny + 12, left - 56, 13, ink, true);
-                T("已自动识别显卡风扇；点击右上角按钮可扫描主板风扇接口。", X + 28, ny + 40, left - 56, 12, muted);
+                T(boardHintTitle, X + 28, ny + 10, left - 56, 13, ink, true);
+                T("已自动识别显卡风扇；点击右上角按钮可扫描主板风扇接口。", X + 28, ny + 36, left - 56, 12, muted);
             }
 
-            if (fans.Length > 5)
+            int gameY = BottomEdge - 172;
+            Box(X + 14, gameY, left - 28, 86, soft, 10);
+            T("游戏 / 显卡高载策略", X + 24, gameY + 9, 152, 13, ink, true, 0, 26);
+            Button($"GPU ≥{O.GameGpuPct}% / {O.GameGpuWatts:0}W", X + left - 180, gameY + 9, 156, EditGameThreshold, h: 26);
+            Segments(X + 24, gameY + 43, left - 48, 33, new[] { "不自动交还", "交还主板", "退出后恢复" }, O.GameMode, i =>
             {
-                Button("上一页", X + 18, BottomEdge - 119, 75, fanSkip >= 5 ? new Action(() => fanSkip -= 5) : null, h: 31);
-                Button("下一页", X + 101, BottomEdge - 119, 75, fanSkip + 5 < fans.Length ? new Action(() => fanSkip += 5) : null, h: 31);
-            }
+                var o = O.Copy(); o.GameMode = i; Save(o);
+                if (i != 2 && engine.Fans.GamePaused) engine.Fans.Restore("已取消自动恢复，保持主板控制。");
+            });
+
             string note = !string.IsNullOrEmpty(fanMessage) ? fanMessage : "自动区分主板与显卡风扇 · 仅主板确认通道可调速";
-            Line(X + 18, BottomEdge - 78, X + left - 18, BottomEdge - 78, line);
-            T(note, X + 18, BottomEdge - 68, left - 36, 13, teal, true); Hit(X + 18, BottomEdge - 68, left - 36, 26, null, note);
-            T("支持自定义风扇名称，本地保存且保留原始通道编号。", X + 18, BottomEdge - 42, left - 36, 13, muted);
+            Line(X + 18, BottomEdge - 76, X + left - 18, BottomEdge - 76, line);
+            T(note, X + 18, BottomEdge - 68, left - 36, 13, engine.Fans.GamePaused ? blue : teal, true); Hit(X + 18, BottomEdge - 68, left - 36, 26, null, note);
+            T("检测到全屏 3D 游戏或显卡高载时按上方策略自动交还主板。", X + 18, BottomEdge - 42, left - 36, 13, muted);
 
             var channel = fans.FirstOrDefault(c => c.Key == fanKey);
             if (channel != null)

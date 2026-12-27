@@ -60,12 +60,14 @@ namespace WattTray
                                 now.Gpu = gpu.Power;
                                 now.GpuName = gpu.Name;
                                 now.GpuTemp = gpu.Temp;
+                                now.GpuUtil = gpu.Util;
+                                now.GameFull = Host.FullscreenGame;
                                 now.GpuFans = gpu.Fans;
                                 now.Engines = meters.GpuAvailable;
                                 Fans.SyncGpu(now.GpuName, now.GpuFans);
                                 bool resumed = previous != null && History.SleepBetween(previous, now) > 0;
-                                if (resumed && Fans.Active) Fans.Restore("系统已唤醒，请重新选择通道。");
-                                Fans.Tick(now.Conflict, now.GpuTemp, now.Gpu > 0 || now.GpuName != "GPU");
+                                if (resumed && (Fans.Active || Fans.GamePaused)) Fans.Restore("系统已唤醒，请重新选择通道。");
+                                Fans.Tick(now.Conflict, now.GpuTemp, now.Gpu > 0 || now.GpuName != "GPU", now.GameFull, now.GpuUtil, now.Gpu, settings.GameMode, settings.GameGpuPct, settings.GameGpuWatts);
                                 now.CpuTemp = Fans.CpuTemp;
                                 if (previous != null && !resumed && meters.Package > 0 && meters.Package < 2000)
                                 {
@@ -84,7 +86,7 @@ namespace WattTray
                                 Error = "";
                                 Latest = now;
                                 Updated?.Invoke();
-                                int ms = previous == null ? 1000 : Fans.Active ? 2000 : 5000;
+                                int ms = previous == null ? 1000 : (Fans.Active || Fans.GamePaused) ? 2000 : 5000;
                                 previous = now;
                                 if (stop) break;
                                 wake.WaitOne(Math.Max(100, ms - (int)((Host.Ticks - now.Time) * 1000)));
@@ -164,11 +166,16 @@ namespace WattTray
         {
             var s = engine.Latest;
             string F(double v) => v > 0 ? v.ToString("0.0") + " W" : "—";
-            notify.Text = engine.Error.Length > 0 ? "WattTray · 采集异常，正在重试" : $"CPU  {F(s.Cpu)}    GPU  {F(s.Gpu)}\n{(engine.Fans.Active ? "调速中" : "整机估算")}  {F(s.Watts)}";
+            notify.Text = engine.Error.Length > 0 ? "WattTray · 采集异常，正在重试" : $"CPU  {F(s.Cpu)}    GPU  {F(s.Gpu)}\n{(engine.Fans.Active ? "调速中" : engine.Fans.GamePaused ? "游戏交还主板" : "整机估算")}  {F(s.Watts)}";
             if (window != null && !window.IsDisposed) window.Reload();
             engine.Fans.Snapshot(out string note);
-            if (note != lastNote && (note.Contains("失败") || note.Contains("异常") || note.Contains("中断") || note.Contains("未确认")))
-                notify.ShowBalloonTip(5000, "WattTray · 风扇", note, ToolTipIcon.Warning);
+            if (note != lastNote)
+            {
+                if (note.Contains("失败") || note.Contains("异常") || note.Contains("中断") || note.Contains("未确认"))
+                    notify.ShowBalloonTip(5000, "WattTray · 风扇", note, ToolTipIcon.Warning);
+                else if (note.StartsWith("检测到全屏") || note.StartsWith("检测到显卡高负载") || note.StartsWith("显卡已恢复低载"))
+                    notify.ShowBalloonTip(4000, "WattTray · 风扇", note, ToolTipIcon.Info);
+            }
             lastNote = note;
         }
         protected override void ExitThreadCore()

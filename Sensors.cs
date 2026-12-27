@@ -15,8 +15,13 @@ namespace WattTray
             System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
         [DllImport("kernel32")] static extern bool QueryUnbiasedInterruptTime(out long time);
         [DllImport("kernel32")] static extern long GetTickCount64();
+        [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
         public static double Ticks => GetTickCount64() / 1000.0;
         public static double Awake => QueryUnbiasedInterruptTime(out long t) ? t / 1e7 : Ticks;
+        public static bool FullscreenGame
+        {
+            get { try { return SHQueryUserNotificationState(out int s) == 0 && s == 3; } catch { return false; } }
+        }
     }
 
     // x64 PDH_FMT_COUNTERVALUE_ITEM_W consists of a pointer, status, padding and a double.
@@ -94,25 +99,29 @@ namespace WattTray
     {
         [StructLayout(LayoutKind.Sequential)]
         struct FanSpeedInfo { public uint Version, Fan, Speed; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct Utilization { public uint Gpu, Memory; }
         [DllImport("nvml.dll")] static extern int nvmlInit_v2();
         [DllImport("nvml.dll")] static extern int nvmlShutdown();
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetPowerUsage(IntPtr dev, out uint mw);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetTemperature(IntPtr dev, uint sensor, out uint t);
+        [DllImport("nvml.dll")] static extern int nvmlDeviceGetUtilizationRates(IntPtr dev, out Utilization util);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetName(IntPtr dev, System.Text.StringBuilder sb, int size);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetNumFans(IntPtr dev, out uint count);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetFanSpeed(IntPtr dev, out uint speed);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetFanSpeed_v2(IntPtr dev, uint fan, out uint speed);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetFanSpeedRPM(IntPtr dev, ref FanSpeedInfo info);
-        bool init, canCount = true, canSpeedV2 = true, canSpeed = true, canRpm = true;
+        bool init, canCount = true, canSpeedV2 = true, canSpeed = true, canRpm = true, canUtil = true;
         IntPtr device;
         double retry;
         public string Name = "GPU";
         public double Power, Temp;
+        public int Util = -1;
         public GpuFan[] Fans = Array.Empty<GpuFan>();
         public void Read()
         {
-            Power = Temp = 0; Fans = Array.Empty<GpuFan>();
+            Power = Temp = 0; Util = -1; Fans = Array.Empty<GpuFan>();
             if (device == IntPtr.Zero && Host.Ticks < retry) return;
             try
             {
@@ -127,6 +136,11 @@ namespace WattTray
                 if (nvmlDeviceGetTemperature(device, 0, out uint t) == 0) Temp = t;
                 if (nvmlDeviceGetPowerUsage(device, out uint mw) == 0) Power = mw / 1000.0;
                 else { Dispose(); return; }
+                if (canUtil)
+                {
+                    try { if (nvmlDeviceGetUtilizationRates(device, out Utilization u) == 0 && u.Gpu <= 100) Util = (int)u.Gpu; }
+                    catch (EntryPointNotFoundException) { canUtil = false; }
+                }
                 ReadFans();
             }
             catch (ExternalException) { Dispose(); }

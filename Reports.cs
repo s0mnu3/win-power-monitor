@@ -46,18 +46,19 @@ namespace WattTray
             Button("", X + w - 172, 99, 36, first > picker.MinDate ? new Action(() => picker.Value = first.AddDays(-1)) : null, h: 33, icon: "left");
             Button("今天", X + w - 130, 99, 66, () => picker.Value = DateTime.Today, h: 33);
             Button("", X + w - 58, 99, 36, first.AddMonths(1) <= DateTime.Today ? new Action(() => picker.Value = first.AddMonths(1)) : null, h: 33, icon: "right");
-            int third = (w - 40) / 3;
+            int quarter = (w - 40) / 4;
             Box(X + 17, 151, w - 34, 82, soft, 10);
-            void Metric(int i, string name, string value)
+            void Metric(int i, string name, string value, bool highlight = false)
             {
-                int px = X + 20 + third * i;
+                int px = X + 20 + quarter * i;
                 if (i > 0) Line(px, 169, px, 215, line);
-                T(name, px + 3, 161, third - 6, 13, muted, false, 1);
-                T(count > 0 ? value : "—", px + 3, 188, third - 6, 16, i == 0 ? teal : ink, true, 1);
+                T(name, px + 3, 161, quarter - 6, 12, muted, false, 1);
+                T(count > 0 ? value : "—", px + 3, 188, quarter - 6, 15, highlight ? teal : ink, true, 1);
             }
-            Metric(0, "月累计", Energy(Wh(total)));
+            Metric(0, "月累计", Energy(Wh(total)), true);
             Metric(1, "日均用电", Energy(Wh(total) / Math.Max(count, 1)));
-            Metric(2, "预估电费", Cost(total.Ac));
+            Metric(2, "月度电费", Cost(total.Ac), true);
+            Metric(3, "日均电费", Cost(total.Ac / Math.Max(count, 1)));
             int cell = (w - 32) / 7, startX = X + (w - cell * 7) / 2;
             int row = (BottomEdge - 281 - 45) / 6;
             for (int i = 0; i < 7; i++) T("一二三四五六日"[i].ToString(), startX + i * cell, 246, cell, 14, muted, false, 1);
@@ -75,13 +76,13 @@ namespace WattTray
                 T((i + 1).ToString(), cx, cy + row / 2 - 24, cell, 15, label, sel || date == DateTime.Today, 1);
                 T(future ? "" : v.Has ? Wh(v).ToString("0.#") : "—", cx, cy + row / 2 - 3, cell, 12, sel ? label : muted, false, 1);
                 if (v.Has) Box(cx + 10, cy + row - 8, Math.Max(2, (int)((cell - 20) * Wh(v) / peak)), 3, sel ? label : accent, 1);
-                if (!future) Hit(cx, cy, cell, row, () => picker.Value = date);
+                if (!future) Hit(cx, cy, cell, row, () => picker.Value = date, v.Has ? $"{date:M 月 d 日}   ·   {Energy(Wh(v))}   ·   当日电费 {Cost(v.Ac)}" : $"{date:M 月 d 日}   ·   无记录");
             }
             T($"共记录 {count} 天    ·    每日用电量以 Wh 计", X + 18, BottomEdge - 40, w - 36, 13, muted, false, 1);
             var t = Total.Sum(hours);
             T(day.ToString("M 月 d 日") + "  ·  用电明细", x + 19, 100, side - 40, 17, ink, true);
             T(t.Has ? $"{Wh(t):0.00} Wh" : "暂无记录", x + 16, 140, side - 37, 30, teal, true, 0, 46, t.Has);
-            T(t.Has ? $"{Wh(t) / 1000:0.0000} 度     ·     电费 {Cost(t.Ac)}" : "选择日历中有用电数据的日期", x + 19, 191, side - 38, 14, muted);
+            T(t.Has ? $"{Wh(t) / 1000:0.0000} 度     ·     当日电费 {Cost(t.Ac)}" : "选择日历中有用电数据的日期", x + 19, 191, side - 38, 14, muted);
             Line(x + 20, 236, x + side - 20, 236, line);
             void Item(int i, string label, string data, Color c)
             {
