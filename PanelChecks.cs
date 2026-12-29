@@ -44,6 +44,19 @@ namespace WattTray
             Click(RightEdge - 80, BodyY + 108);
             Click(fx + 158, fy + 196); Click(fx + 390, fy + 329); Click(fx + 595, fy + 547);
             check(O.Grade == 3 && db.Load().Rated == 1000, "save updates profile");
+            // Switch to Laptop mode inside SupplyPanel and render pure-iGPU overview + settings.
+            Click(RightEdge - 80, BodyY + 108);
+            Click(fx + 590, fy + 33);
+            check(supplyDraft.DeviceMode == 2 && supplyDraft.IsLaptop && supplyDraft.Rated == 100 && supplyDraft.Grade == 2 && supplyDraft.Other == 8, "supply panel switches to laptop adapter presets");
+            Click(fx + 595, fy + 547);
+            S.Cpu = 15; S.Gpu = 0; S.IntegratedOnly = true; S.HasDiscreteGpu = false; S.GpuName = "AMD Radeon(TM) Graphics";
+            Navigate(0); Render();
+            Navigate(4); Render();
+            check(O.IsLaptop && db.Load().DeviceMode == 2 && S.Complete, "laptop mode & iGPU overview render cleanly");
+            // Restore desktop mode for remaining fan checks.
+            Click(RightEdge - 140, BodyY + 245 + (H - BaseHeight) / 3 + 16 + 28);
+            S.IntegratedOnly = false; S.GpuName = "GPU";
+            check(!O.IsLaptop && O.DeviceMode == 1, "settings page switches back to desktop mode");
             FlipTheme(); Navigate(3); Render();
             dragPoint = GrabPoint(handles[0]); MoveHandle(new Point(editor.X, editor.Bottom)); dragPoint = -1;
             check(draft.Low == 0 && draft.T1 == FanPlan.MinTemp && draft.Valid, "2D drag reaches 30C and 0 percent fan stop");

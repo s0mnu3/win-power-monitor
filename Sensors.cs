@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Windows.Forms;
 using Microsoft.Win32;
 
 namespace WattTray
@@ -8,9 +9,190 @@ namespace WattTray
     internal static class Host
     {
         public static readonly string Cpu = Read(@"CentralProcessor\0", "ProcessorNameString").Replace(" Processor", "").Trim();
-        public static readonly string Board = Read("BIOS", "BaseBoardManufacturer") + " " + Read("BIOS", "BaseBoardProduct");
+        public static readonly string Board = ReadBoard();
+        public static readonly bool HasBattery = DetectBattery();
+        public static readonly int ChassisType = ReadChassisType();
+        public static readonly bool DetectedLaptop = ClassifyLaptop(ChassisType, HasBattery);
+        public static string DetectedDeviceName => DetectedLaptop ? "笔记本" : "台式机";
+        public static readonly string IntegratedGpu;
+        public static readonly string OtherDiscreteGpu;
+        public static readonly string NvidiaLuid;
+        public static bool HasIntegratedGpu => !string.IsNullOrEmpty(IntegratedGpu);
+
+        static Host()
+        {
+            InspectGpus(out IntegratedGpu, out OtherDiscreteGpu, out NvidiaLuid);
+        }
+
         static string Read(string path, string name) =>
             (string)Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\" + path, name, "") ?? "";
+
+        static bool InvalidBoardText(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return true;
+            string t = s.Trim();
+            return t.Equals("INVALID", StringComparison.OrdinalIgnoreCase) ||
+                   t.Equals("Default string", StringComparison.OrdinalIgnoreCase) ||
+                   t.Equals("None", StringComparison.OrdinalIgnoreCase) ||
+                   t.IndexOf("To be filled", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static string ReadBoard()
+        {
+            string mfg = Read("BIOS", "BaseBoardManufacturer").Trim();
+            string prod = Read("BIOS", "BaseBoardProduct").Trim();
+            if (InvalidBoardText(prod))
+            {
+                string sysMfg = Read("BIOS", "SystemManufacturer").Trim();
+                string sysProd = Read("BIOS", "SystemProductName").Trim();
+                if (!InvalidBoardText(sysProd))
+                {
+                    if (!InvalidBoardText(sysMfg)) mfg = sysMfg;
+                    prod = sysProd;
+                }
+            }
+            if (InvalidBoardText(mfg)) mfg = "";
+            if (InvalidBoardText(prod)) prod = "";
+            string joined = (mfg + " " + prod).Trim();
+            return joined.Length > 0 ? joined : "未知主板";
+        }
+
+        static bool DetectBattery()
+        {
+            try
+            {
+                var status = SystemInformation.PowerStatus.BatteryChargeStatus;
+                return status != BatteryChargeStatus.Unknown && (status & BatteryChargeStatus.NoSystemBattery) == 0;
+            }
+            catch { return false; }
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern uint GetSystemFirmwareTable(uint signature, uint tableId, byte[] buffer, uint size);
+
+        static int ReadChassisType()
+        {
+            try
+            {
+                const uint rsmb = 0x52534D42; // 'RSMB'
+                uint len = GetSystemFirmwareTable(rsmb, 0, null, 0);
+                if (len < 16 || len > 1024 * 1024) return 0;
+                var data = new byte[len];
+                if (GetSystemFirmwareTable(rsmb, 0, data, len) != len) return 0;
+                int i = 8; // RawSMBIOSData header
+                while (i + 4 <= data.Length)
+                {
+                    byte type = data[i], size = data[i + 1];
+                    if (size < 4 || i + size > data.Length) break;
+                    if (type == 3 && size > 5) return data[i + 5] & 0x7F;
+                    if (type == 127) break;
+                    i += size;
+                    while (i + 1 < data.Length && !(data[i] == 0 && data[i + 1] == 0)) i++;
+                    i += 2;
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        internal static bool ClassifyLaptop(int chassis, bool hasBattery)
+        {
+            switch (chassis)
+            {
+                case 8: case 9: case 10: case 11: case 14: case 30: case 31: case 32:
+                    return true;
+                case 3: case 4: case 5: case 6: case 7: case 13: case 15: case 24: case 35: case 36:
+                    return false;
+                default:
+                    return hasBattery;
+            }
+        }
+
+        [DllImport("dxgi.dll")]
+        static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr factory);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DxgiAdapterDesc1
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string Description;
+            public uint VendorId, DeviceId, SubSysId, Revision;
+            public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+            public uint LuidLow;
+            public int LuidHigh;
+            public uint Flags;
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        delegate int EnumAdapters1Fn(IntPtr factory, uint index, out IntPtr adapter);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        delegate int GetDesc1Fn(IntPtr adapter, out DxgiAdapterDesc1 desc);
+
+        static unsafe void InspectGpus(out string igpu, out string otherDgpu, out string nvLuid)
+        {
+            igpu = ""; otherDgpu = ""; nvLuid = "";
+            IntPtr factory = IntPtr.Zero;
+            try
+            {
+                var iid = new Guid("770aae78-f26f-4dba-a829-253c83d1b387"); // IDXGIFactory1
+                if (CreateDXGIFactory1(ref iid, out factory) != 0 || factory == IntPtr.Zero) return;
+                IntPtr* fv = *(IntPtr**)factory;
+                var enumAdapters = Marshal.GetDelegateForFunctionPointer<EnumAdapters1Fn>(fv[12]);
+                for (uint i = 0; i < 16; i++)
+                {
+                    if (enumAdapters(factory, i, out IntPtr adapter) != 0 || adapter == IntPtr.Zero) break;
+                    try
+                    {
+                        IntPtr* av = *(IntPtr**)adapter;
+                        var getDesc = Marshal.GetDelegateForFunctionPointer<GetDesc1Fn>(av[10]);
+                        if (getDesc(adapter, out var desc) != 0) continue;
+                        if ((desc.Flags & 2) != 0 || desc.VendorId == 0x1414) continue; // Software / Microsoft Basic
+                        string name = (desc.Description ?? "").Trim();
+                        if (name.Length == 0) continue;
+                        string luid = $"luid_0x{(uint)desc.LuidHigh:X8}_0x{desc.LuidLow:X8}";
+                        ulong vram = desc.DedicatedVideoMemory.ToUInt64();
+                        if (desc.VendorId == 0x10DE)
+                        {
+                            if (nvLuid.Length == 0) nvLuid = luid;
+                        }
+                        else if (IsIntegratedAdapter(desc.VendorId, name, vram))
+                        {
+                            if (igpu.Length == 0) igpu = name;
+                        }
+                        else
+                        {
+                            if (otherDgpu.Length == 0) otherDgpu = name;
+                        }
+                    }
+                    finally { Marshal.Release(adapter); }
+                }
+            }
+            catch { }
+            finally { if (factory != IntPtr.Zero) Marshal.Release(factory); }
+        }
+
+        internal static bool IsIntegratedAdapter(uint vendorId, string name, ulong dedicatedVramBytes)
+        {
+            if (vendorId == 0x10DE) return false;
+            const ulong twoGiB = 2UL * 1024 * 1024 * 1024;
+            if (vendorId == 0x8086)
+            {
+                bool arcDiscrete = (name.IndexOf("Arc A", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    name.IndexOf("Arc B", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    name.IndexOf("Arc Pro", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                                   dedicatedVramBytes >= twoGiB;
+                return !arcDiscrete;
+            }
+            if (vendorId == 0x1002)
+            {
+                bool discreteName = name.IndexOf("RX ", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    name.IndexOf("PRO W", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    name.IndexOf("Radeon VII", StringComparison.OrdinalIgnoreCase) >= 0;
+                return !discreteName && dedicatedVramBytes < twoGiB;
+            }
+            return dedicatedVramBytes < 512UL * 1024 * 1024;
+        }
+
         public static readonly bool Admin = new System.Security.Principal.WindowsPrincipal(
             System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
         [DllImport("kernel32")] static extern bool QueryUnbiasedInterruptTime(out long time);
@@ -34,14 +216,23 @@ namespace WattTray
         [DllImport("pdh.dll")] static extern uint PdhCloseQuery(IntPtr query);
         IntPtr query, cpu, gpu, buffer;
         uint size;
+        readonly string gpuLuidFilter;
         public readonly Dictionary<int, double> Usage = new Dictionary<int, double>();
         public double Package, Cores;
         public bool GpuAvailable;
-        public Meters(bool apps)
+        public Meters(bool apps, string gpuLuidFilter = null)
         {
+            this.gpuLuidFilter = string.IsNullOrWhiteSpace(gpuLuidFilter) ? null : gpuLuidFilter;
             if (PdhOpenQueryW(IntPtr.Zero, IntPtr.Zero, out query) != 0) return;
             PdhAddEnglishCounterW(query, @"\Energy Meter(*)\Power", IntPtr.Zero, out cpu);
             if (apps) PdhAddEnglishCounterW(query, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out gpu);
+        }
+        internal static bool MatchesGpuLuid(string instance, string luidFilter)
+        {
+            if (string.IsNullOrEmpty(luidFilter)) return true;
+            if (string.IsNullOrEmpty(instance)) return false;
+            if (instance.IndexOf("luid_", StringComparison.OrdinalIgnoreCase) < 0) return true;
+            return instance.IndexOf(luidFilter, StringComparison.OrdinalIgnoreCase) >= 0;
         }
         public void Read()
         {
@@ -72,6 +263,11 @@ namespace WattTray
                 if (engines)
                 {
                     if (key[0] != 'p' || key[1] != 'i' || key[2] != 'd' || key[3] != '_') continue;
+                    if (gpuLuidFilter != null)
+                    {
+                        string inst = new string(key);
+                        if (!MatchesGpuLuid(inst, gpuLuidFilter)) continue;
+                    }
                     int id = 0;
                     for (int j = 4; key[j] >= '0' && key[j] <= '9'; j++) id = id * 10 + key[j] - '0';
                     Usage.TryGetValue(id, out double prev);
@@ -118,23 +314,24 @@ namespace WattTray
         public string Name = "GPU";
         public double Power, Temp;
         public int Util = -1;
+        public bool Online;
         public GpuFan[] Fans = Array.Empty<GpuFan>();
         public void Read()
         {
-            Power = Temp = 0; Util = -1; Fans = Array.Empty<GpuFan>();
+            Power = Temp = 0; Util = -1; Online = false; Fans = Array.Empty<GpuFan>();
             if (device == IntPtr.Zero && Host.Ticks < retry) return;
             try
             {
                 if (device == IntPtr.Zero)
                 {
-                    retry = Host.Ticks + 60;
+                    retry = Host.Ticks + (string.IsNullOrEmpty(Host.NvidiaLuid) ? 300 : 60);
                     if (!init) init = nvmlInit_v2() == 0;
                     if (!init || nvmlDeviceGetHandleByIndex_v2(0, out device) != 0) return;
                     var text = new System.Text.StringBuilder(128);
                     if (nvmlDeviceGetName(device, text, text.Capacity) == 0) Name = text.ToString();
                 }
                 if (nvmlDeviceGetTemperature(device, 0, out uint t) == 0) Temp = t;
-                if (nvmlDeviceGetPowerUsage(device, out uint mw) == 0) Power = mw / 1000.0;
+                if (nvmlDeviceGetPowerUsage(device, out uint mw) == 0) { Power = mw / 1000.0; Online = true; }
                 else { Dispose(); return; }
                 if (canUtil)
                 {
@@ -144,7 +341,7 @@ namespace WattTray
                 ReadFans();
             }
             catch (ExternalException) { Dispose(); }
-            catch (DllNotFoundException) { }
+            catch (DllNotFoundException) { retry = Host.Ticks + 300; }
             catch (EntryPointNotFoundException) { Dispose(); }
         }
         void ReadFans()
@@ -197,7 +394,7 @@ namespace WattTray
             catch (EntryPointNotFoundException) { canRpm = false; }
             return -1;
         }
-        public void Dispose() { if (init) nvmlShutdown(); device = IntPtr.Zero; init = false; }
+        public void Dispose() { if (init) nvmlShutdown(); device = IntPtr.Zero; init = false; Online = false; }
     }
 
     internal sealed class Share

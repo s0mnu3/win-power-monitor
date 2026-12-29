@@ -67,11 +67,35 @@ namespace WattTray
         public double Rate = .60, Rated = 850, Other = 25, Sleep = 2.5, GpuBase = 15, CpuBase = 25;
         public bool Wall = true, Auto, Dark;
         public bool Apps = true, Use115 = false;
-        public int Grade = 4, GameMode = 2, GameGpuPct = 35;
+        public int Grade = 4, GameMode = 2, GameGpuPct = 35, DeviceMode = 0;
         public double GameGpuWatts = 75;
-        public string Level => Supply.Grades[Grade];
+        public bool IsLaptop => DeviceMode == 2 || (DeviceMode == 0 && Host.DetectedLaptop);
+        public string DeviceLabel => DeviceMode == 0 ? $"自动 ({Host.DetectedDeviceName})" : DeviceMode == 2 ? "笔记本" : "台式机";
+        public string Level => Supply.GradeName(Grade, IsLaptop);
+        public string ShortLevel => Supply.ShortGradeName(Grade, IsLaptop);
+        public string SupplyTag => IsLaptop ? Level : "80 PLUS " + Level;
         public int Volts => Use115 ? 115 : 230;
-        public double Input(double dc) => Supply.Input(dc, Rated, Grade, Use115);
+        public double Input(double dc) => Supply.Input(dc, Rated, Grade, Use115, IsLaptop);
+        public void ApplyDeviceDefaults(bool laptop)
+        {
+            Rated = Supply.DefaultRated(laptop);
+            Grade = Supply.DefaultGrade(laptop);
+            if (laptop)
+            {
+                Other = 8; Sleep = .8; GpuBase = 3; CpuBase = 5; GameGpuWatts = 55;
+            }
+            else
+            {
+                Other = 25; Sleep = 2.5; GpuBase = 15; CpuBase = 25; GameGpuWatts = 75;
+            }
+        }
+        public bool SetDeviceMode(int mode)
+        {
+            bool wasLaptop = IsLaptop;
+            DeviceMode = mode >= 0 && mode <= 2 ? mode : 0;
+            if (IsLaptop != wasLaptop) { ApplyDeviceDefaults(IsLaptop); return true; }
+            return false;
+        }
         public Options Copy() => (Options)MemberwiseClone();
     }
     sealed class Sample
@@ -80,9 +104,10 @@ namespace WattTray
         public double Time = Host.Ticks, Awake = Host.Awake;
         public double Cpu, Gpu, CpuTemp, GpuTemp, Load, Other;
         public string CpuSource = "等待采样", GpuName = "GPU";
-        public bool Engines, Conflict, GameFull;
+        public bool Engines, Conflict, GameFull, HasDiscreteGpu, IntegratedOnly;
         public int GpuUtil = -1;
         public double Watts => Cpu + Gpu + Other;
+        public bool Complete => Cpu > 0 && (Gpu > 0 || IntegratedOnly);
         public double Input;
         public GpuFan[] GpuFans = Array.Empty<GpuFan>();
         public Dictionary<string, Share> Apps = new Dictionary<string, Share>();
@@ -133,16 +158,21 @@ namespace WattTray
         public Options Load()
         {
             var o = new Options();
+            int count = 0;
             db.Each("SELECT key,value FROM prefs", r =>
             {
+                count++;
                 var f = typeof(Options).GetField(r.Text(0));
                 if (f != null) f.SetValue(o, Convert.ChangeType(r[1], f.FieldType));
             });
-            if (o.Grade < 0 || o.Grade >= Supply.Grades.Length) o.Grade = 4;
-            if (o.Rated < 300 || o.Rated > 2500) o.Rated = 850;
+            if (count == 0) o.ApplyDeviceDefaults(Host.DetectedLaptop);
+            if (o.DeviceMode < 0 || o.DeviceMode > 2) o.DeviceMode = 0;
+            bool laptop = o.IsLaptop;
+            if (o.Grade < 0 || o.Grade >= Supply.GradesFor(laptop).Length) o.Grade = Supply.DefaultGrade(laptop);
+            if (o.Rated < Supply.MinWatts(laptop) || o.Rated > Supply.MaxWatts(laptop)) o.Rated = Supply.DefaultRated(laptop);
             if (o.GameMode < 0 || o.GameMode > 2) o.GameMode = 2;
             if (o.GameGpuPct < 15 || o.GameGpuPct > 95) o.GameGpuPct = 35;
-            if (o.GameGpuWatts < 40 || o.GameGpuWatts > 350) o.GameGpuWatts = 75;
+            if (o.GameGpuWatts < 15 || o.GameGpuWatts > 350) o.GameGpuWatts = laptop ? 55 : 75;
             return o;
         }
         public void Save(Options o)

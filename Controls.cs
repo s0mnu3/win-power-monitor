@@ -28,8 +28,8 @@ namespace WattTray
                     Minimum = (decimal)min,
                     Maximum = (decimal)max,
                     DecimalPlaces = decimals,
-                    Value = (decimal)current,
-                    Increment = decimals == 0 ? 1 : .01m,
+                    Value = Math.Max((decimal)min, Math.Min((decimal)max, (decimal)current)),
+                    Increment = decimals == 0 ? 1m : decimals == 1 ? .1m : decimals == 2 ? .01m : .001m,
                     Left = 22,
                     Top = 19,
                     Width = 267
@@ -110,7 +110,7 @@ namespace WattTray
                 var pLabel = new Label { Left = 20, Top = 58, Width = 155, Height = 22, Text = "显卡占用率 ≥ (%)" };
                 var wLabel = new Label { Left = 195, Top = 58, Width = 155, Height = 22, Text = "显卡功耗 ≥ (W)" };
                 var pInput = new NumericUpDown { Minimum = 15, Maximum = 95, Value = O.GameGpuPct, Left = 20, Top = 84, Width = 155 };
-                var wInput = new NumericUpDown { Minimum = 40, Maximum = 350, Value = (decimal)O.GameGpuWatts, Left = 195, Top = 84, Width = 155 };
+                var wInput = new NumericUpDown { Minimum = 15, Maximum = 350, Value = Math.Max(15m, Math.Min(350m, (decimal)O.GameGpuWatts)), Left = 195, Top = 84, Width = 155 };
                 var cancel = new Button { Left = 162, Top = 128, Width = 90, Height = 32, Text = "取消", DialogResult = DialogResult.Cancel };
                 var ok = new Button { Left = 260, Top = 128, Width = 90, Height = 32, Text = "保存", DialogResult = DialogResult.OK };
                 form.Controls.AddRange(new Control[] { info, pLabel, wLabel, pInput, wInput, cancel, ok });
@@ -245,12 +245,12 @@ namespace WattTray
             Value(0, "电价", "按墙插用电量计算", "元 / 度", O.Rate, 0, 100, 3, (o, v) => o.Rate = v);
             int ySupply = BodyY + 59 + row;
             Line(X + 20, ySupply, X + w - 20, ySupply, line);
-            T("电源规格", X + 20, ySupply + row / 2 - 26, w - 186, 15, ink, true);
-            T($"80 PLUS {O.Level} · {O.Volts} V 参考曲线", X + 20, ySupply + row / 2, w - 160, 13, muted);
+            T(O.IsLaptop ? "电源适配器" : "电源规格", X + 20, ySupply + row / 2 - 26, w - 186, 15, ink, true);
+            T($"{O.SupplyTag} · {O.Volts} V 参考曲线", X + 20, ySupply + row / 2, w - 160, 13, muted);
             Button($"{O.Rated:0} W", X + w - 151, ySupply + row / 2 - 18, 132, OpenSupply, icon: "down");
-            Value(2, "其他负载", "含主板、内存、硬盘与风扇", "W", O.Other, 0, 1000, 1, (o, v) => o.Other = v);
-            Value(3, "休眠功耗", "独立估算休眠时的墙插功耗", "W", O.Sleep, 0, 200, 1, (o, v) => o.Sleep = v);
-            Value(4, "GPU 空闲基线", "仅分摊超出基线的显卡功耗", "W", O.GpuBase, 0, 300, 1, (o, v) => o.GpuBase = v);
+            Value(2, "其他负载", O.IsLaptop ? "含屏幕背光、主板、内存、硬盘与网卡" : "含主板、内存、硬盘与风扇", "W", O.Other, 0, 1000, 1, (o, v) => o.Other = v);
+            Value(3, "休眠功耗", O.IsLaptop ? "独立估算笔记本睡眠 / 现代待机墙插功耗" : "独立估算休眠时的墙插功耗", "W", O.Sleep, 0, 200, 1, (o, v) => o.Sleep = v);
+            Value(4, "GPU 空闲基线", S.IntegratedOnly ? "核显已计入 CPU 封装，不重复分摊" : O.IsLaptop ? "仅分摊超出基线的独立显卡功耗" : "仅分摊超出基线的显卡功耗", "W", O.GpuBase, 0, 300, 1, (o, v) => o.GpuBase = v);
             Value(5, "CPU 空闲基线", "仅在缺少核心功耗时用于分摊", "W", O.CpuBase, 0, 300, 1, (o, v) => o.CpuBase = v);
             IconAt("info", X + 19, BottomEdge - 44, 16, muted);
             T("电价影响历史电费，其他参数仅影响新记录。", X + 41, BottomEdge - 49, w - 55, 13, muted);
@@ -272,8 +272,21 @@ namespace WattTray
             Toggle(2, "深色模式", O.Dark, FlipTheme);
             int device = BodyY + prefs + 16;
             Card(x, device, w, BottomEdge - device);
-            T("本机设备", x + 20, device + 17, w - 40, 18, ink, true);
-            string[] names = { Host.Cpu, S.GpuName, Host.Board, (Host.Admin ? "管理员" : "普通用户") + "   ·   PawnIO " + (FanHub.Driver ? "已安装" : "未检测到") };
+            T("本机设备", x + 20, device + 17, 100, 18, ink, true);
+            Segments(x + w - 246, device + 14, 226, 30, new[] { "自动", "台式机", "笔记本" }, O.DeviceMode, i =>
+            {
+                var o = O.Copy();
+                bool switched = o.SetDeviceMode(i);
+                Save(o);
+                if (switched) EventLog.Note($"切换设备类型 {o.DeviceLabel}，已应用推荐参数");
+            });
+            string gpuInfo = S.IntegratedOnly
+                ? $"{S.GpuName}（核显 · 计入 CPU）"
+                : Host.HasIntegratedGpu && S.HasDiscreteGpu
+                    ? $"{S.GpuName}  +  {Host.IntegratedGpu}（核显）"
+                    : S.GpuName;
+            string boardInfo = $"{Host.Board}   ·   识别：{Host.DetectedDeviceName}{(Host.HasBattery ? "（有电池）" : "")}";
+            string[] names = { Host.Cpu, gpuInfo, boardInfo, (Host.Admin ? "管理员" : "普通用户") + "   ·   PawnIO " + (FanHub.Driver ? "已安装" : "未检测到") };
             string[] icons = { "cpu", "gpu", "board", "lock" };
             for (int i = 0; i < 4; i++)
             {
@@ -518,13 +531,13 @@ namespace WattTray
 
             if (fans.Length == 0)
             {
-                string reason = S.Conflict ? "检测到其他控扇程序" : !driver ? "未检测到 PawnIO" : !Host.Admin ? "需要管理员权限检测主板" : engine.Fans.Scanning ? "正在探测主板…" : "尚未发现风扇通道";
-                string action = S.Conflict ? "请先退出 FanControl 或 SpeedFan。" : !driver ? "请从 pawnio.eu 获取官方驱动。" : !Host.Admin ? "在右上方授权后即可检测主板风扇。" : "请检查 BIOS 风扇设置，程序会自动重试。";
+                string reason = S.Conflict ? "检测到其他控扇程序" : O.IsLaptop && !driver ? "笔记本通常由 EC 控制散热" : !driver ? "未检测到 PawnIO" : !Host.Admin ? "需要管理员权限检测主板" : engine.Fans.Scanning ? "正在探测主板…" : O.IsLaptop ? "未检测到标准主板风扇接口" : "尚未发现风扇通道";
+                string action = S.Conflict ? "请先退出 FanControl 或 SpeedFan。" : O.IsLaptop ? "多数笔记本不开放标准 Super I/O 调速，不影响能耗统计。" : !driver ? "请从 pawnio.eu 获取官方驱动。" : !Host.Admin ? "在右上方授权后即可检测主板风扇。" : "请检查 BIOS 风扇设置，程序会自动重试。";
                 int center = BodyY + 190;
                 Dot(X + left / 2, center, 36, tint); IconAt("fan", X + left / 2 - 20, center - 20, 40, teal);
                 T(reason, X + 14, center + 54, left - 28, 17, ink, true, 1);
                 T(action, X + 10, center + 88, left - 20, 13, muted, false, 1);
-                T("检测不会自动接管风扇", X + 12, center + 114, left - 24, 13, muted, false, 1);
+                T(O.IsLaptop ? "风扇调速为可选功能，台式机主板支持度更高" : "检测不会自动接管风扇", X + 12, center + 114, left - 24, 13, muted, false, 1);
             }
 
             int step = (h - 266) / 5;
@@ -649,7 +662,7 @@ namespace WattTray
             T($"支持 30–{FanPlan.MaxTemp} °C 与 0%–100% 设定（{FanPlan.EmergencyTemp} °C 极限满速保护），请勿将水泵设为停转。", x + 20, bottom + 78, w - 37, 13, muted);
             string hint = channel == null ? "预览不会写入硬件。" : !channel.Ready ? "需要有效转速和可调主板通道。" : S.CpuTemp <= 0 ? "未读到 CPU 温度，暂不可调速。" : channel.FirmwareAuto ? "自动模式下 PWM 不可见，接管后核对。" : "确认应用后生效。";
             T(hint, x + 20, bottom + 110, w - 40, 14, teal, true);
-            bool ready = channel?.Ready == true && S.CpuTemp > 0 && !blocked && Host.Admin && (S.GpuName == "GPU" || S.GpuTemp > 0);
+            bool ready = channel?.Ready == true && S.CpuTemp > 0 && !blocked && Host.Admin && (!S.HasDiscreteGpu || S.GpuTemp > 0);
             Button("应用到所选主板通道", x + 20, BottomEdge - 69, w - 40, ready ? new Action(() => ApplyPlan(channel)) : null, true, 46);
         }
     }

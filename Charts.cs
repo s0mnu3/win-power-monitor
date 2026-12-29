@@ -234,7 +234,7 @@ namespace WattTray
                 pts.Add(new PointF(r.X + i * r.Width / 64f, Y(watts)));
             }
             Stroke(pts, accent, r.Y, r.Bottom, 2f, 44, false);
-            if (sample.Cpu > 0 && sample.Gpu > 0)
+            if (sample.Complete)
             {
                 float ratio = (float)Math.Min(1, Math.Max(0, sample.Watts / rated));
                 int cx = r.X + (int)Math.Round(ratio * r.Width);
