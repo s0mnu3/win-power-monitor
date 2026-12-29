@@ -91,7 +91,7 @@ namespace WattTray
                 T(data, x + 102, y, side - 122, 14, ink, true, 2);
             }
             Item(0, "CPU", t.CpuSec > 0 ? Energy(t.Cpu) : "—", blue);
-            Item(1, "GPU", t.GpuSec > 0 ? Energy(t.Gpu) : "—", orange);
+            Item(1, "GPU", t.GpuSec > 0 ? Energy(t.Gpu) : S.IntegratedOnly ? "已计入 CPU" : "—", orange);
             Item(2, "运行", t.Active > 0 ? Energy(ActiveWh(t)) + "   /   " + Power(Avg(t)) : "—", accent);
             Item(3, "休眠", t.Sleep > 0 ? Energy(SleepWh(t)) + "   /   " + Power(SleepAvg(t)) : "—", purple);
             T(t.Has ? "运行 " + Duration(t.Active) + "    ·    休眠 " + Duration(t.Sleep) : "", x + 19, 416, side - 38, 13, muted);
@@ -163,13 +163,16 @@ namespace WattTray
                 Box(barX, barY, barW, 8, line, 4); Box(barX, barY, a, 8, blue, 4);
                 Box(barX + a, barY, b, 8, orange, 4);
                 T(s.Cpu.ToString("0.000"), Col(0), y, col - 17, 15, ink, false, 2, rowHeight, true);
-                T(rankMode == 0 && !S.Engines ? "—" : s.Gpu.ToString("0.000"), Col(1), y, col - 17, 15, ink, false, 2, rowHeight, true);
+                T(rankMode == 0 && (!S.Engines || S.IntegratedOnly) ? "—" : s.Gpu.ToString("0.000"), Col(1), y, col - 17, 15, ink, false, 2, rowHeight, true);
                 T(s.Sum.ToString("0.000"), Col(2), y, col - 17, 15, teal, true, 2, rowHeight, true);
                 Hit(X + 9, y, w - 18, rowHeight, () => { selected = entry.Key; Reload(); });
             }
             if (ranking.Length == 0) Empty(!O.Apps ? "软件统计已关闭，可在设置中开启" : search.TextLength > 0 ? "没有匹配的进程" : "等待软件能耗数据…", X, BodyY + 190, w);
             Line(X + 18, footer + 1, RightEdge - 18, footer + 1, line);
-            T($"共 {ranking.Length} 项   ·   按同名进程合并，依据 CPU 时间与 GPU 引擎活动估算", X + 17, footer + 13, w - 200, 13, muted);
+            string appNote = S.IntegratedOnly
+                ? $"共 {ranking.Length} 项   ·   核显功耗已计入 CPU 封装，不重复分摊"
+                : $"共 {ranking.Length} 项   ·   按同名进程合并，依据 CPU 时间与 GPU 引擎活动估算";
+            T(appNote, X + 17, footer + 13, w - 200, 13, muted);
             T($"{skip / PageLength + 1} / {Math.Max(1, (ranking.Length + PageLength - 1) / PageLength)}", RightEdge - 188, footer + 13, 80, 13, muted, false, 2);
             Button("", RightEdge - 93, footer + 10, 33, skip > 0 ? new Action(() => PageApps(-1)) : null, h: 32, icon: "left");
             Button("", RightEdge - 52, footer + 10, 33, skip + PageLength < ranking.Length ? new Action(() => PageApps(1)) : null, h: 32, icon: "right");

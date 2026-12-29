@@ -45,7 +45,7 @@ namespace WattTray
                     using (var processes = new Processes())
                     {
                         var apps = Settings.Apps;
-                        using (var meters = new Meters(apps))
+                        using (var meters = new Meters(apps, Host.NvidiaLuid))
                         {
                             Sample previous = null;
                             while (!stop && apps == Settings.Apps)
@@ -57,17 +57,19 @@ namespace WattTray
                                 now.Apps = processes.Read(meters, apps);
                                 now.Conflict = processes.Conflict;
                                 now.Load = processes.Busy;
-                                now.Gpu = gpu.Power;
-                                now.GpuName = gpu.Name;
-                                now.GpuTemp = gpu.Temp;
-                                now.GpuUtil = gpu.Util;
+                                now.HasDiscreteGpu = gpu.Online;
+                                now.IntegratedOnly = !gpu.Online && (Host.HasIntegratedGpu || string.IsNullOrEmpty(Host.OtherDiscreteGpu));
+                                now.Gpu = gpu.Online ? gpu.Power : 0;
+                                now.GpuName = gpu.Online ? gpu.Name : !string.IsNullOrEmpty(Host.OtherDiscreteGpu) ? Host.OtherDiscreteGpu : Host.HasIntegratedGpu ? Host.IntegratedGpu : "GPU";
+                                now.GpuTemp = gpu.Online ? gpu.Temp : 0;
+                                now.GpuUtil = gpu.Online ? gpu.Util : -1;
                                 now.GameFull = Host.FullscreenGame;
                                 now.GpuFans = gpu.Fans;
                                 now.Engines = meters.GpuAvailable;
                                 Fans.SyncGpu(now.GpuName, now.GpuFans);
                                 bool resumed = previous != null && History.SleepBetween(previous, now) > 0;
                                 if (resumed && (Fans.Active || Fans.GamePaused)) Fans.Restore("系统已唤醒，请重新选择通道。");
-                                Fans.Tick(now.Conflict, now.GpuTemp, now.Gpu > 0 || now.GpuName != "GPU", now.GameFull, now.GpuUtil, now.Gpu, settings.GameMode, settings.GameGpuPct, settings.GameGpuWatts);
+                                Fans.Tick(now.Conflict, now.GpuTemp, now.HasDiscreteGpu, now.GameFull, now.GpuUtil, now.Gpu, settings.GameMode, settings.GameGpuPct, settings.GameGpuWatts);
                                 now.CpuTemp = Fans.CpuTemp;
                                 if (previous != null && !resumed && meters.Package > 0 && meters.Package < 2000)
                                 {
@@ -80,7 +82,8 @@ namespace WattTray
                                 }
                                 else now.CpuSource = previous == null || resumed ? "等待采样" : "未读到功耗";
                                 double core = meters.Cores > 0 && meters.Cores <= now.Cpu ? meters.Cores : Math.Max(0, now.Cpu - settings.CpuBase);
-                                Processes.Allocate(now.Apps, core, Math.Max(0, now.Gpu - settings.GpuBase));
+                                double gpuAlloc = now.HasDiscreteGpu ? Math.Max(0, now.Gpu - settings.GpuBase) : 0;
+                                Processes.Allocate(now.Apps, core, gpuAlloc);
                                 if (previous != null) db.Record(previous, now, settings);
                                 if (Error != "") EventLog.Note("采集恢复");
                                 Error = "";
@@ -166,7 +169,8 @@ namespace WattTray
         {
             var s = engine.Latest;
             string F(double v) => v > 0 ? v.ToString("0.0") + " W" : "—";
-            notify.Text = engine.Error.Length > 0 ? "WattTray · 采集异常，正在重试" : $"CPU  {F(s.Cpu)}    GPU  {F(s.Gpu)}\n{(engine.Fans.Active ? "调速中" : engine.Fans.GamePaused ? "游戏交还主板" : "整机估算")}  {F(s.Watts)}";
+            string gpuLine = s.IntegratedOnly ? "核显计入CPU" : $"GPU  {F(s.Gpu)}";
+            notify.Text = engine.Error.Length > 0 ? "WattTray · 采集异常，正在重试" : $"CPU  {F(s.Cpu)}    {gpuLine}\n{(engine.Fans.Active ? "调速中" : engine.Fans.GamePaused ? "游戏交还主板" : "整机估算")}  {F(s.Watts)}";
             if (window != null && !window.IsDisposed) window.Reload();
             engine.Fans.Snapshot(out string note);
             if (note != lastNote)
@@ -238,7 +242,7 @@ namespace WattTray
                         using (var e = new Engine(Path.Combine(Folder, "power.db")))
                         {
                             e.Settings.Auto = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", "WattTray", null) is string command && command.IndexOf(Application.ExecutablePath, StringComparison.OrdinalIgnoreCase) >= 0;
-                            EventLog.Note($"电源 {e.Settings.Rated} W {e.Settings.Level} {e.Settings.Volts} V");
+                            EventLog.Note($"设备 {e.Settings.DeviceLabel}  电源 {e.Settings.Rated:0} W {e.Settings.SupplyTag} {e.Settings.Volts} V");
                             Application.ThreadException += (s, a) =>
                             {
                                 e.Fans.Restore();

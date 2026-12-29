@@ -20,7 +20,7 @@ namespace WattTray
             string path = Path.GetTempFileName();
             try
             {
-                var o = new Options { Other = 30, Rate = .72, Wall = true, Dark = true };
+                var o = new Options { DeviceMode = 1, Other = 30, Rate = .72, Wall = true, Dark = true };
                 var midnight = new DateTimeOffset(DateTime.Today);
                 using (var store = new History(path))
                 {
@@ -66,6 +66,32 @@ namespace WattTray
                                 }
                             }
                     Assert(Supply.Presets.Length == 18 && Supply.Grades.Length == 6, "216 supply profiles across load ranges");
+                    foreach (bool v in new[] { false, true })
+                        for (int grade = 0; grade < Supply.LaptopGrades.Length; grade++)
+                            foreach (int watts in Supply.LaptopPresets)
+                            {
+                                double last = 0;
+                                for (int i = 1; i <= 110; i++)
+                                {
+                                    double dc = i * watts / 100.0;
+                                    double input = Supply.Input(dc, watts, grade, v, true);
+                                    if (!(input > last && input >= dc && input < 2 * dc)) throw new Exception("nonphysical laptop adapter estimate");
+                                    last = input;
+                                }
+                            }
+                    Assert(Supply.LaptopPresets.Length == 18 && Supply.LaptopGrades.Length == 4, "144 laptop adapter profiles across load ranges");
+                    Assert(Math.Abs(Supply.Input(50, 100, 2, false, true) - 50 / .932) < 1e-6 && Supply.Input(50, 100, 2, true, true) > Supply.Input(50, 100, 2, false, true), "laptop GaN efficiency anchors and 115V delta");
+                    Assert(Math.Abs(new Options().Rate - .60) < 1e-9, "default electricity rate is 0.60");
+                    Assert(Host.ClassifyLaptop(10, false) && Host.ClassifyLaptop(9, true) && Host.ClassifyLaptop(31, false) && !Host.ClassifyLaptop(3, false) && !Host.ClassifyLaptop(7, true) && Host.ClassifyLaptop(0, true) && !Host.ClassifyLaptop(0, false), "device classification by SMBIOS chassis and battery");
+                    Assert(Host.IsIntegratedAdapter(0x8086, "Intel(R) Iris(R) Xe Graphics", 128UL * 1024 * 1024) && Host.IsIntegratedAdapter(0x1002, "AMD Radeon(TM) Graphics", 512UL * 1024 * 1024) && !Host.IsIntegratedAdapter(0x10DE, "NVIDIA GeForce RTX 2060", 6UL * 1024 * 1024 * 1024) && !Host.IsIntegratedAdapter(0x1002, "AMD Radeon RX 7800 XT", 16UL * 1024 * 1024 * 1024), "integrated vs discrete GPU detection");
+                    var igpuSample = new Sample { Cpu = 18.5, Gpu = 0, Other = 8, IntegratedOnly = true, HasDiscreteGpu = false };
+                    Assert(igpuSample.Complete && Math.Abs(igpuSample.Watts - 26.5) < 1e-9, "iGPU-only sample complete without double counting");
+                    Assert(Meters.MatchesGpuLuid("pid_1234_luid_0x00000000_0x0000D5FB_phys_0_eng_0_engtype_3D", "luid_0x00000000_0x0000D5FB") && !Meters.MatchesGpuLuid("pid_1234_luid_0x00000000_0x0000AAAA_phys_0_eng_0_engtype_3D", "luid_0x00000000_0x0000D5FB"), "hybrid GPU engine LUID filtering");
+                    var laptopOpt = new Options { DeviceMode = 1 };
+                    Assert(laptopOpt.SetDeviceMode(2) && laptopOpt.IsLaptop && laptopOpt.Rated == 100 && laptopOpt.Grade == 2 && Math.Abs(laptopOpt.Other - 8) < 1e-9 && Math.Abs(laptopOpt.Sleep - .8) < 1e-9 && Math.Abs(laptopOpt.GpuBase - 3) < 1e-9 && Math.Abs(laptopOpt.CpuBase - 5) < 1e-9 && Math.Abs(laptopOpt.Rate - .60) < 1e-9, "laptop mode applies laptop defaults and keeps rate");
+                    store.Save(laptopOpt);
+                    var restoredLaptop = store.Load();
+                    Assert(restoredLaptop.DeviceMode == 2 && restoredLaptop.IsLaptop && restoredLaptop.Rated == 100 && restoredLaptop.Grade == 2, "laptop device profile persisted");
                     var other = o.Copy(); other.Rated = 1000; other.Grade = 3; other.Use115 = true;
                     store.Save(other);
                     var restored = store.Load();

@@ -34,7 +34,7 @@ namespace WattTray
 
         void PowerCard(Sample s, Total today, int w, int h)
         {
-            bool full = s.Cpu > 0 && s.Gpu > 0;
+            bool full = s.Complete;
             double input = O.Input(s.Watts);
             int x = X, y = BodyY;
             var pale = C(0xC2E4E0); var mint = C(0x67F4D1);
@@ -61,24 +61,32 @@ namespace WattTray
                 }
             }
             T(full ? $"{ratio * 100:0.0}%" : "—", cx - 40, cy - 18, 80, 17, Color.White, true, 1, 24, true);
-            T("电源负载", cx - 36, cy + 4, 72, 11, pale, false, 1);
-            T($"{O.Rated:0} W {O.Level}", cx - 54, y + 108, 108, 12, pale, false, 1);
-            Hit(x + w - 114, y + 8, 108, h - 16, OpenSupply, "点击切换电源规格");
+            T(O.IsLaptop ? "适配器负载" : "电源负载", cx - 36, cy + 4, 72, 11, pale, false, 1);
+            T($"{O.Rated:0} W {O.ShortLevel}", cx - 54, y + 108, 108, 12, pale, false, 1);
+            Hit(x + w - 114, y + 8, 108, h - 16, OpenSupply, "点击切换设备类型与电源规格");
         }
 
         void Component(int x, int w, int h, bool cpu, Sample s, Total t)
         {
             int y = BodyY;
             var color = cpu ? blue : orange;
+            bool igpuCard = !cpu && s.IntegratedOnly;
             double watts = cpu ? s.Cpu : s.Gpu, temp = cpu ? s.CpuTemp : s.GpuTemp, energy = cpu ? t.Cpu : t.Gpu;
             string model = cpu ? CpuModel : s.GpuName.Replace("NVIDIA GeForce ", "GeForce ");
-            string source = cpu ? s.CpuSource : s.Gpu > 0 ? "NVML" : "等待采样";
+            string source = cpu ? (s.IntegratedOnly ? s.CpuSource + "（含核显）" : s.CpuSource) : igpuCard ? "集成显卡 · 功耗计入 CPU 封装" : s.Gpu > 0 ? "NVML" : "等待采样";
             Card(x, y, w, h);
             Box(x + 15, y + 14, 34, 34, Alpha(color, 30), 10);
             IconAt(cpu ? "cpu" : "gpu", x + 21, y + 20, 22, color);
-            T(cpu ? "CPU" : "GPU", x + 58, y + 9, w - 72, 15, ink, true, 0, 23, true);
+            T(cpu ? (s.IntegratedOnly ? "CPU + 核显" : "CPU") : (igpuCard ? "核显 (iGPU)" : "GPU"), x + 58, y + 9, w - 72, 15, ink, true, 0, 23, true);
             T(model, x + 58, y + 29, w - 70, 12, muted, false, 0, 21, true);
             Hit(x + 13, y + 9, w - 26, 44, null, model + "  ·  " + source);
+            if (igpuCard)
+            {
+                T("已计入 CPU", x + 15, y + 58, w - 30, 21, teal, true, 0, 34);
+                Line(x + 16, y + 104, x + w - 16, y + 104, line);
+                T("核显含于 CPU 封装，不重复计费", x + 15, y + 111, w - 30, 12, muted);
+                return;
+            }
             Figure(watts > 0 ? watts.ToString("0.0") : "—", "W", x + 15, y + 54, 120, watts >= 100 ? 27 : 30, ink, muted);
             Spark(x + 126, y + 61, w - 141, 31, color, cpu);
             Line(x + 16, y + 104, x + w - 16, y + 104, line);
@@ -91,9 +99,9 @@ namespace WattTray
         {
             int y = BodyY;
             Card(x, y, w, h);
-            T("电源效率", x + 15, y + 11, 78, 15, ink, true, 0, 28);
-            Button($"{O.Rated:0}W {O.Level}", x + 94, y + 11, w - 108, OpenSupply, h: 28, icon: "down");
-            bool full = s.Cpu > 0 && s.Gpu > 0;
+            T(O.IsLaptop ? "适配器效率" : "电源效率", x + 15, y + 11, 88, 15, ink, true, 0, 28);
+            Button($"{O.Rated:0}W {O.ShortLevel}", x + 102, y + 11, w - 116, OpenSupply, h: 28, icon: "down");
+            bool full = s.Complete;
             double input = O.Input(s.Watts);
             if (full && input > 0)
             {
@@ -102,7 +110,7 @@ namespace WattTray
             }
             else
             {
-                T($"80 PLUS {O.Level} · {O.Volts} V", x + 15, y + 46, w - 30, 12, muted);
+                T($"{O.SupplyTag} · {O.Volts} V", x + 15, y + 46, w - 30, 12, muted);
             }
             EfficiencyMini(s, new Rectangle(x + 15, y + 85, w - 30, 47));
         }
@@ -174,7 +182,7 @@ namespace WattTray
             }
             Line(x + 19, y + 47, x + side - 19, y + 47, line);
             Row(0, "CPU", total.CpuSec > 0 ? Energy(total.Cpu) : "—", blue);
-            Row(1, "GPU", total.GpuSec > 0 ? Energy(total.Gpu) : "—", orange);
+            Row(1, "GPU", total.GpuSec > 0 ? Energy(total.Gpu) : S.IntegratedOnly ? "已计入 CPU" : "—", orange);
             Row(2, "运行均值", total.Active > 0 ? Power(Avg(total)) + "   /   " + Duration(total.Active) : "—");
             Row(3, "休眠均值", total.Sleep > 0 ? Power(SleepAvg(total)) + "   /   " + Duration(total.Sleep) : "—");
             Row(4, period == 0 ? "休眠用电" : "日均用电", n == 0 ? "—" : period == 0 ? Energy(SleepWh(total)) : Energy(Wh(total) / n));
