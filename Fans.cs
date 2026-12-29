@@ -39,7 +39,7 @@ namespace WattTray
         public FanPlan Plan;
         public Channel Copy() => (Channel)MemberwiseClone();
         public bool Controlled => Target >= 0;
-        public string SourceTag => IsGpu ? "显卡" : "主板";
+        public string SourceTag => L.T(IsGpu ? "显卡" : "主板");
         public string DisplayName => string.IsNullOrWhiteSpace(CustomName) ? Label : CustomName;
         public bool HasCustomName => !string.IsNullOrWhiteSpace(CustomName) && !string.Equals(CustomName, Label, StringComparison.Ordinal);
         public string StorageId => (IsGpu ? "GPU|" : Host.Board + "|") + Key;
@@ -79,7 +79,7 @@ namespace WattTray
             if (!Active || !System.Threading.Monitor.TryEnter(gate)) return;
             try
             {
-                if (Active && Host.Ticks - lastTick > 12) Restore("采样中断，已请求交还主板。");
+                if (Active && Host.Ticks - lastTick > 12) Restore(L.T("采样中断，已请求交还主板。"), alert: true);
             }
             finally { System.Threading.Monitor.Exit(gate); }
         }
@@ -87,7 +87,8 @@ namespace WattTray
         readonly HashSet<string> restoring = new HashSet<string>();
         readonly HashSet<string> failedRestores = new HashSet<string>();
         public volatile bool RestoreFailed;
-        bool requested, rescan;
+        public volatile bool NoteAlert;
+        bool requested, rescan, noteHandback, noteReadOnly, noteMissing;
         int misses;
         string note = "";
         public volatile bool Active;
@@ -114,9 +115,14 @@ namespace WattTray
             lock (gate)
             {
                 if (RestoreFailed || Active || GamePaused) return;
-                requested = rescan = true; nextScan = 0; note = "正在检测主板通道…";
+                requested = rescan = true; nextScan = 0; SetNote(L.T("正在检测主板通道…"));
             }
         }
+        void SetNote(string text, bool alert = false, bool handback = false, bool readOnly = false, bool missing = false)
+        {
+            note = text; NoteAlert = alert; noteHandback = handback; noteReadOnly = readOnly; noteMissing = missing;
+        }
+        public bool Alert => RestoreFailed || NoteAlert;
         public void SyncGpu(string gpuName, GpuFan[] fans)
         {
             lock (gate)
@@ -133,7 +139,7 @@ namespace WattTray
                     ch.IsGpu = true;
                     ch.Writable = false;
                     ch.Chip = chip;
-                    ch.Label = fans.Length > 1 ? $"显卡风扇 #{f.Index + 1}" : "显卡风扇";
+                    ch.Label = fans.Length > 1 ? L.F("显卡风扇 #{0}", f.Index + 1) : L.T("显卡风扇");
                     ch.Rpm = f.Rpm;
                     ch.Percent = f.Percent;
                     if (f.Rpm > 0) { ch.LastRpm = f.Rpm; ch.Seen = DateTime.Now; }
@@ -143,7 +149,7 @@ namespace WattTray
         }
         public string Message
         {
-            get { lock (gate) return RestoreFailed ? "恢复失败，请立即检查散热并重试交还主板。" : note; }
+            get { lock (gate) return RestoreFailed ? L.T("恢复失败，请立即检查散热并重试交还主板。") : note; }
         }
         public Channel[] Snapshot(out string message)
         {
@@ -226,19 +232,19 @@ namespace WattTray
                     {
                         bool wasActive = Active || GamePaused;
                         if (pc != null) CloseHardware();
-                        note = wasActive ? "检测到冲突或驱动异常，已请求交还主板。" : conflict ? "请先完全退出 FanControl 或 SpeedFan。" : !Host.Admin ? "请以管理员身份运行后检测主板。" : "未检测到 PawnIO 驱动。";
+                        SetNote(wasActive ? L.T("检测到冲突或驱动异常，已请求交还主板。") : conflict ? L.T("请先完全退出 FanControl 或 SpeedFan。") : !Host.Admin ? L.T("请以管理员身份运行后检测主板。") : L.T("未检测到 PawnIO 驱动。"), alert: wasActive);
                         return;
                     }
                     if ((Active || GamePaused) && now - lastTick > 12)
                     {
-                        Restore("采样中断，请重新确认风扇方案。");
+                        Restore(L.T("采样中断，请重新确认风扇方案。"), alert: true);
                         return;
                     }
                     if (rescan || (pc == null && now >= nextScan))
                     {
                         Scanning = true;
                         Discover();
-                        note = "只读检测中，尚未接管任何通道。";
+                        SetNote(L.T("只读检测中，尚未接管任何通道。"), readOnly: true);
                     }
                     if (pc == null) return;
                     ReadBoard(); lastTick = now;
@@ -246,12 +252,12 @@ namespace WattTray
                     {
                         if (!channels.TryGetValue(key, out var prior) || !prior.Writable) continue;
                         if (prior.Percent >= 0)
-                            note = "未确认自动模式恢复，请检查散热与 BIOS 设置。";
+                            SetNote(L.T("未确认自动模式恢复，请检查散热与 BIOS 设置。"), alert: true);
                         else restoring.Remove(key);
                     }
                     if ((Active || GamePaused) && gpuExpected && !(gpuTemp > 0 && gpuWatts > 0))
                     {
-                        Restore("独显读数中断，已请求交还主板，请重新确认方案。");
+                        Restore(L.T("独显读数中断，已请求交还主板，请重新确认方案。"), alert: true);
                         return;
                     }
                     bool highNow = gameMode > 0 && IsHighGpuOrGame(fullscreenGame, gpuUtil, gpuWatts, gameGpuPct, gameGpuWatts);
@@ -267,9 +273,9 @@ namespace WattTray
                             calmSince = 0;
                         }
                         else { pausedPlans.Clear(); GamePaused = false; }
-                        string reason = fullscreenGame ? "检测到全屏 3D 游戏" : "检测到显卡高负载";
+                        string reason = L.T(fullscreenGame ? "检测到全屏 3D 游戏" : "检测到显卡高负载");
                         EventLog.Note(reason + "，请求交还主板");
-                        Restore(reason + (GamePaused ? $"，已请求交还主板（低载 {ResumeCooldownSeconds} 秒后恢复）。" : "，已请求交还主板控制。"), GamePaused);
+                        Restore(GamePaused ? L.F("{0}，已请求交还主板（低载 {1} 秒后恢复）。", reason, ResumeCooldownSeconds) : L.F("{0}，已请求交还主板控制。", reason), GamePaused, handback: true);
                         return;
                     }
                     if (GamePaused)
@@ -277,7 +283,7 @@ namespace WattTray
                         if (gameMode != 2 || pausedPlans.Count == 0) { pausedPlans.Clear(); GamePaused = false; calmSince = 0; }
                         else if (!gpuExpected || gpuUtil < 0 || !(CpuTemp > 0 && gpuTemp > 0) || restoring.Count > 0)
                         {
-                            Restore("读数异常或主板恢复未确认，已取消自动接管。");
+                            Restore(L.T("读数异常或主板恢复未确认，已取消自动接管。"), alert: true);
                             return;
                         }
                         else if (IsCalmGpu(fullscreenGame, gpuUtil, gpuWatts, gameGpuPct, gameGpuWatts))
@@ -288,7 +294,7 @@ namespace WattTray
                             {
                                 if (pausedPlans.Keys.Any(key => !channels.TryGetValue(key, out var channel) || !channel.Ready))
                                 {
-                                    Restore("风扇反馈异常，已取消自动接管，请检查后重新应用。");
+                                    Restore(L.T("风扇反馈异常，已取消自动接管，请检查后重新应用。"), alert: true);
                                     return;
                                 }
                                 foreach (var kv in pausedPlans)
@@ -302,19 +308,19 @@ namespace WattTray
                                 Active = true;
                                 if (watchdog == null) watchdog = new System.Threading.Timer(CheckTimeout, null, 2000, 2000);
                                 EventLog.Note("游戏或高载结束，已自动恢复风扇方案");
-                                note = "显卡已恢复低载，已自动恢复风扇方案。";
+                                SetNote(L.T("显卡已恢复低载，已自动恢复风扇方案。"));
                                 return;
                             }
                             else
                             {
                                 int leftSec = Math.Max(1, (int)Math.Ceiling(ResumeCooldownSeconds - elapsed));
-                                note = $"显卡已回落低载，{leftSec} 秒后自动恢复风扇方案…";
+                                SetNote(L.F("显卡已回落低载，{0} 秒后自动恢复风扇方案…", leftSec));
                             }
                         }
                         else
                         {
                             calmSince = 0;
-                            if (!note.StartsWith("检测到")) note = $"游戏或显卡高载中，已交还主板（低载 {ResumeCooldownSeconds} 秒后自动恢复）。";
+                            if (!noteHandback) SetNote(L.F("游戏或显卡高载中，已交还主板（低载 {0} 秒后自动恢复）。", ResumeCooldownSeconds));
                         }
                     }
                     bool intentionalStop = channels.Values.Any(c => c.Controlled && c.Target < Channel.SpinCheckDuty);
@@ -322,15 +328,15 @@ namespace WattTray
                                 channels.Values.Any(c => !c.Controlled && c.LastRpm > 0 && !c.Ready && c.Rpm <= 0);
                     misses = lost ? misses + 1 : 0;
                     if (!Active && !GamePaused && misses >= 3 && now >= nextScan) rescan = true;
-                    if (!Active && !GamePaused && lost && misses >= 3 && restoring.Count == 0) note = "部分转速信号缺失，将每分钟重新检测。";
-                    if (!lost && !Active && !GamePaused && (note.StartsWith("部分") || note.StartsWith("只读"))) note = "已检测到转速信号 · 主板自动控制";
+                    if (!Active && !GamePaused && lost && misses >= 3 && restoring.Count == 0) SetNote(L.T("部分转速信号缺失，将每分钟重新检测。"), missing: true);
+                    if (!lost && !Active && !GamePaused && (noteMissing || noteReadOnly)) SetNote(L.T("已检测到转速信号 · 主板自动控制"));
                     foreach (var c in channels.Values.Where(x => x.Plan != null))
                     {
                         bool grace = spinUntil.TryGetValue(c.Key, out double until) && now < until;
                         if (c.Rpm > 0) spinUntil.Remove(c.Key);
                         if (!c.Verify(grace) || CpuTemp <= 0 || (gpuExpected && gpuTemp <= 0))
                         {
-                            Restore("转速、温度或 PWM 回读异常，已请求交还主板。"); break;
+                            Restore(L.T("转速、温度或 PWM 回读异常，已请求交还主板。"), alert: true); break;
                         }
                         int duty = c.Plan.Target(Math.Max(CpuTemp, gpuTemp));
                         if (duty < c.Target)
@@ -345,7 +351,7 @@ namespace WattTray
                 }
                 catch (Exception ex)
                 {
-                    Restore("硬件访问失败，已请求交还主板。" + ex.Message);
+                    Restore(L.F("硬件访问失败，已请求交还主板。{0}", ex.Message), alert: true);
                     nextScan = now + 60; rescan = false;
                     try { CloseHardware(); } catch { }
                 }
@@ -355,7 +361,7 @@ namespace WattTray
         void Write(Channel ch, int duty)
         {
             var ctl = controls[ch.Key];
-            if (duty < 0 || duty < ctl.MinSoftwareValue || duty > ctl.MaxSoftwareValue) throw new InvalidOperationException("目标超出通道范围");
+            if (duty < 0 || duty < ctl.MinSoftwareValue || duty > ctl.MaxSoftwareValue) throw new InvalidOperationException(L.T("目标超出通道范围"));
             if (duty >= Channel.SpinCheckDuty && ch.Rpm <= 0) spinUntil[ch.Key] = Host.Ticks + 8;
             else if (duty < Channel.SpinCheckDuty) spinUntil.Remove(ch.Key);
             ch.Target = duty;
@@ -381,13 +387,13 @@ namespace WattTray
                     downSince.Remove(key);
                     Write(c, plan.Target(Math.Max(CpuTemp, sample.GpuTemp)));
                     EventLog.Note($"请求接管风扇通道，初始占空比 {c.Target}%");
-                    note = "已发送调速指令，持续校验转速和 PWM。";
+                    SetNote(L.T("已发送调速指令，持续校验转速和 PWM。"));
                     return true;
                 }
-                catch (Exception ex) { Restore("应用失败。" + ex.Message); return false; }
+                catch (Exception ex) { Restore(L.F("应用失败。{0}", ex.Message), alert: true); return false; }
             }
         }
-        public void Restore(string message = "已请求恢复主板自动控制。", bool keepPaused = false)
+        public void Restore(string message = null, bool keepPaused = false, bool alert = false, bool handback = false)
         {
             lock (gate)
             {
@@ -409,7 +415,7 @@ namespace WattTray
                 if (!keepPaused) { pausedPlans.Clear(); GamePaused = false; calmSince = 0; }
                 downSince.Clear(); spinUntil.Clear(); Active = false;
                 watchdog?.Dispose(); watchdog = null;
-                note = message;
+                SetNote(message ?? L.T("已请求恢复主板自动控制。"), alert: alert || RestoreFailed, handback: handback);
             }
         }
         void CloseHardware(bool exiting = false)

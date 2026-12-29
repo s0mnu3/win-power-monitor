@@ -79,12 +79,19 @@ namespace WattTray
         public static string GradeName(int grade, bool laptop)
         {
             var list = GradesFor(laptop);
-            return list[grade >= 0 && grade < list.Length ? grade : DefaultGrade(laptop)];
+            return L.T(list[grade >= 0 && grade < list.Length ? grade : DefaultGrade(laptop)]);
         }
         public static string ShortGradeName(int grade, bool laptop)
         {
             if (!laptop) return GradeName(grade, false);
-            return LaptopShortGrades[grade >= 0 && grade < LaptopShortGrades.Length ? grade : DefaultGrade(true)];
+            return L.T(LaptopShortGrades[grade >= 0 && grade < LaptopShortGrades.Length ? grade : DefaultGrade(true)]);
+        }
+        public static string[] LocalizedGrades(bool laptop)
+        {
+            var src = GradesFor(laptop);
+            var dst = new string[src.Length];
+            for (int i = 0; i < src.Length; i++) dst[i] = L.T(src[i]);
+            return dst;
         }
 
         public static double Input(double dc, double rated, int grade = 4, bool use115 = false) =>

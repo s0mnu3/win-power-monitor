@@ -120,7 +120,7 @@ namespace WattTray
             if (sleeping())
             {
                 s.GpuSleeping = true;
-                s.GpuSource = "独显休眠 · 暂停轮询";
+                s.GpuSource = L.T("独显休眠 · 暂停轮询");
                 Dispose();
                 retry = 0;
                 return;
@@ -137,7 +137,7 @@ namespace WattTray
                 Dispose();
                 retry = Host.Ticks + 60;
                 s.Gpu = s.GpuTemp = 0; s.GpuUtil = -1;
-                s.GpuSource = "驱动未提供可用读数";
+                s.GpuSource = L.T("驱动未提供可用读数");
             }
         }
         public void Dispose()

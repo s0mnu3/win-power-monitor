@@ -68,12 +68,12 @@ namespace WattTray
         public double Rate = .60, Rated = 850, Other = 25, Sleep = 2.5, GpuBase = 15, CpuBase = 25;
         public bool Wall = true, Auto, Dark;
         public bool Apps = true, Use115 = false;
-        public int Grade = 4, GameMode = 2, GameGpuPct = 35, DeviceMode = 0;
+        public int Grade = 4, GameMode = 2, GameGpuPct = 35, DeviceMode = 0, Language = 0;
         public double GameGpuWatts = 75;
         readonly bool autoLaptop;
         public Options(bool? detectedLaptop = null) { autoLaptop = detectedLaptop ?? Host.DetectedLaptop; }
         public bool IsLaptop => DeviceMode == 2 || (DeviceMode == 0 && autoLaptop);
-        public string DeviceLabel => DeviceMode == 0 ? (IsLaptop ? "自动 (笔记本)" : "自动 (台式机)") : DeviceMode == 2 ? "笔记本" : "台式机";
+        public string DeviceLabel => DeviceMode == 0 ? L.F("自动 ({0})", L.T(IsLaptop ? "笔记本" : "台式机")) : L.T(DeviceMode == 2 ? "笔记本" : "台式机");
         public string Level => Supply.GradeName(Grade, IsLaptop);
         public string ShortLevel => Supply.ShortGradeName(Grade, IsLaptop);
         public string SupplyTag => IsLaptop ? Level : "80 PLUS " + Level;
@@ -120,7 +120,7 @@ namespace WattTray
         public DateTimeOffset At = DateTimeOffset.Now;
         public double Time = Host.Ticks, Awake = Host.Awake;
         public double Cpu, Gpu, CpuTemp, GpuTemp, Load, Other;
-        public string CpuSource = "等待采样", GpuName = "GPU", GpuSource = "暂无显卡功耗读数";
+        public string CpuSource = L.T("等待采样"), GpuName = "GPU", GpuSource = L.T("暂无显卡功耗读数");
         public bool Engines, Conflict, GameFull, HasDiscreteGpu, IntegratedOnly, Hybrid, MultiDiscrete, GpuSleeping;
         public int GpuUtil = -1;
         public double Watts => Cpu + Gpu + Other;
@@ -140,7 +140,7 @@ namespace WattTray
             Gpu = ValidPower(watts) ? watts : 0;
             GpuTemp = temp > 0 && temp < 150 ? temp : 0;
             GpuUtil = util >= 0 && util <= 100 ? (int)Math.Round(util) : -1;
-            GpuSource = Gpu > 0 ? source : source + " · 功耗不可用";
+            GpuSource = Gpu > 0 ? source : L.F("{0} · 功耗不可用", source);
         }
         public PowerLineStatus Line = PowerLineStatus.Online;
         public bool PluggedIn => Line == PowerLineStatus.Online;
@@ -215,6 +215,8 @@ namespace WattTray
             if (count == 0) o.ApplyDeviceDefaults(o.IsLaptop);
             else if (!hasDeviceMode && o.IsLaptop) o.MigrateLaptop();
             if (o.DeviceMode < 0 || o.DeviceMode > 2) o.DeviceMode = 0;
+            if (o.Language < 0 || o.Language > 4) o.Language = 0;
+            L.Apply(o.Language);
             bool laptop = o.IsLaptop;
             if (o.Grade < 0 || o.Grade >= Supply.GradesFor(laptop).Length) o.Grade = Supply.DefaultGrade(laptop);
             if (o.Rated < Supply.MinWatts(laptop) || o.Rated > Supply.MaxWatts(laptop)) o.Rated = Supply.DefaultRated(laptop);

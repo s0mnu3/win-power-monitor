@@ -13,7 +13,8 @@ namespace WattTray
         public static readonly bool HasBattery = DetectBattery();
         public static readonly int ChassisType = ReadChassisType();
         public static readonly bool DetectedLaptop = ClassifyLaptop(ChassisType, HasBattery);
-        public static string DetectedDeviceName => DetectedLaptop ? "笔记本" : "台式机";
+        public static string DetectedDeviceName => L.T(DetectedLaptop ? "笔记本" : "台式机");
+        public static string DisplayBoard => Board == "未知主板" ? L.T("未知主板") : Board;
         public static readonly GraphicsInventory Graphics = new GraphicsInventory();
         public static string IntegratedGpu => Graphics.Integrated;
         public static bool HasIntegratedGpu => !string.IsNullOrEmpty(IntegratedGpu);
@@ -474,11 +475,11 @@ namespace WattTray
             int result;
             while ((result = NtQuerySystemInformation(5, buffer, capacity, out int needed)) == unchecked((int)0xC0000004))
             {
-                if (needed <= 0 || needed > 128 * 1024 * 1024) throw new InvalidOperationException("进程列表过大");
+                if (needed <= 0 || needed > 128 * 1024 * 1024) throw new InvalidOperationException(L.T("进程列表过大"));
                 capacity = needed + 131072;
                 Marshal.FreeHGlobal(buffer); buffer = Marshal.AllocHGlobal(capacity);
             }
-            if (result != 0) throw new InvalidOperationException("无法读取进程计时");
+            if (result != 0) throw new InvalidOperationException(L.T("无法读取进程计时"));
             next.Clear(); Conflict = false;
             long idle = 0, work = 0;
             // SYSTEM_PROCESS_INFORMATION x64: CreateTime, UserTime, KernelTime, UNICODE_STRING, PID.

@@ -92,7 +92,7 @@ namespace WattTray
                 double board = Metric(metrics, 10);
                 bool boardValid = Sample.ValidPower(board);
                 sample.SetGpu(boardValid ? board : Metric(metrics, 9), Metric(metrics, 7), Metric(metrics, 4),
-                    boardValid ? "ADLX · 整卡" : "ADLX · GPU");
+                    L.T(boardValid ? "ADLX · 整卡" : "ADLX · GPU"));
             }
             finally { Release(ref metrics); }
         }

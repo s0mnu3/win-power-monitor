@@ -126,7 +126,8 @@ namespace WattTray
             string path = Path.GetTempFileName();
             try
             {
-                var o = new Options { DeviceMode = 1, Other = 30, Rate = .72, Wall = true, Dark = true };
+                L.Apply(1);
+                var o = new Options { DeviceMode = 1, Other = 30, Rate = .72, Wall = true, Dark = true, Language = 1 };
                 var midnight = new DateTimeOffset(DateTime.Today);
                 using (var store = new History(path))
                 {
@@ -280,6 +281,32 @@ namespace WattTray
                         !FanHub.IsCalmGpu(false, -1, 19, 35, 75), "missing GPU readings cannot start cooldown");
                     Assert(FanHub.TestRestoreFailure(), "failed handback cancels all pending fan writes and preserves the error");
                     Assert(new SafeDefaults().GetValue("/lpc/control/1/control/value", "0") == "100", "control initialization duty");
+                    Assert(L.Detect("zh-CN") == Locale.Zh && L.Detect("en-US") == Locale.En && L.Detect("ja-JP") == Locale.Ja && L.Detect("ko-KR") == Locale.Ko && L.Detect("de-DE") == Locale.En, "locale detection from UI culture");
+                    int Placeholders(string text)
+                    {
+                        int count = 0;
+                        for (int i = 0; i < 6; i++) if (text.Contains("{" + i + "}")) count++;
+                        return count;
+                    }
+                    foreach (var kv in L.Table)
+                    {
+                        int n = Placeholders(kv.Key);
+                        if (string.IsNullOrWhiteSpace(kv.Value.En) || string.IsNullOrWhiteSpace(kv.Value.Ja) || string.IsNullOrWhiteSpace(kv.Value.Ko) ||
+                            Placeholders(kv.Value.En) != n || Placeholders(kv.Value.Ja) != n || Placeholders(kv.Value.Ko) != n)
+                            throw new Exception("Invalid i18n entry: " + kv.Key);
+                    }
+                    Assert(L.Table.Count > 150, "all zh/en/ja/ko translations complete and placeholder-matched");
+                    L.Apply(2);
+                    Assert(L.Current == Locale.En && L.FontFamily == "Segoe UI" && L.T("能耗概览") == "Overview" && L.FormatDuration(3660) == "1h 1m", "English localization and typography");
+                    L.Apply(3);
+                    Assert(L.Current == Locale.Ja && L.FontFamily == "Yu Gothic UI" && L.T("能耗概览") == "電力概要" && L.Weekdays[0] == "月", "Japanese localization and typography");
+                    L.Apply(4);
+                    Assert(L.Current == Locale.Ko && L.FontFamily == "Malgun Gothic" && L.T("能耗概览") == "전력 개요" && L.Currency == "₩", "Korean localization and typography");
+                    var langOpt = o.Copy(); langOpt.Language = 3;
+                    store.Save(langOpt);
+                    Assert(store.Load().Language == 3 && L.Current == Locale.Ja, "language preference persisted");
+                    store.Save(o);
+                    L.Apply(1);
                 }
                 using (var engine = new Engine(path))
                 {

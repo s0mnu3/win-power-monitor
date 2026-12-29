@@ -156,7 +156,7 @@ namespace WattTray
             double step = high <= 40 ? 2.5 : high <= 100 ? 5 : high <= 280 ? 10 : 25;
             double max = Math.Max(4 * step, Math.Ceiling(high * 1.08 / (4 * step)) * 4 * step);
             Grid(r, i => (max * i / 4).ToString("0.#") + " W");
-            if (data.Length == 0) { Empty("等待功耗读数…", r.X, r.Y + r.Height / 2 - 13, r.Width); return; }
+            if (data.Length == 0) { Empty(L.T("等待功耗读数…"), r.X, r.Y + r.Height / 2 - 13, r.Width); return; }
             // Expand the time range as samples arrive. Never interpolate across gaps.
             double seconds = Math.Min(limit, Math.Max(20, Math.Ceiling((end - data[0].At).TotalSeconds / 10) * 10));
             float AtX(Sample s) => r.Right - (float)((end - s.At).TotalSeconds * r.Width / seconds);
@@ -212,7 +212,7 @@ namespace WattTray
             int ty = Math.Max(r.Y, Math.Min(mouse.Y - 58, r.Bottom - 116));
             Box(tx, ty, 168, 116, O.Dark ? C(0x283745) : C(0x172E3D), 10);
             T(hover.At.LocalDateTime.ToString("HH:mm:ss"), tx + 12, ty + 6, 142, 13, Alpha(Color.White, 210), true, 0, 22, true);
-            string[] names = { O.Wall ? "墙插" : "整机", "CPU", "GPU" };
+            string[] names = { L.T(O.Wall ? "墙插" : "整机"), "CPU", "GPU" };
             for (int i = 0; i < 3; i++)
             {
                 int y = ty + 29 + i * 26;
@@ -256,7 +256,7 @@ namespace WattTray
                 int left = r.X + (i - 1) * r.Width / 50;
                 int right = r.X + i * r.Width / 50;
                 Hit(left, r.Y - 4, Math.Max(1, right - left), r.Height + 10, OpenSupply,
-                    $"负载 {pct}%   ·   输出 {dc:0} W   ·   效率 {dc / ac * 100:0.0}%   ·   墙插 {ac:0.0} W");
+                    L.F("负载 {0}%   ·   输出 {1} W   ·   效率 {2}%   ·   墙插 {3} W", pct, dc.ToString("0"), (dc / ac * 100).ToString("0.0"), ac.ToString("0.0")));
             }
         }
 
@@ -285,7 +285,7 @@ namespace WattTray
                 if (!app && (!hourly || i % 3 == 0)) T(name, center - 23, r.Bottom + 3, 46, 12, muted, false, 1);
                 string tip = hourly ? date.ToString("M/d  HH:00") : name;
                 if (v.Has) tip += "    " + Energy(Value(v)) + "    CPU " + v.Cpu.ToString("0.00") + "   GPU " + v.Gpu.ToString("0.00") + " Wh";
-                else tip += date > DateTime.Now ? "    未来时段" : "    无记录";
+                else tip += "    " + L.T(date > DateTime.Now ? "未来时段" : "无记录");
                 Hit(left, r.Y, right - left, r.Height + 25, !hourly && date <= DateTime.Today ? new Action(() => { day = date; Navigate(1); }) : null, tip);
             }
             if (!hourly && count > 0)
@@ -293,7 +293,7 @@ namespace WattTray
                 float height = r.Bottom - (float)(data.Sum(Value) * r.Height / count / max);
                 Line(r.X, height, r.Right, height, purple, 1, true);
             }
-            if (count == 0) Empty("该时段暂无记录", r.X, r.Y + r.Height / 2 - 13, r.Width);
+            if (count == 0) Empty(L.T("该时段暂无记录"), r.X, r.Y + r.Height / 2 - 13, r.Width);
         }
     }
 }

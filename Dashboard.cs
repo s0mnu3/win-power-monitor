@@ -47,16 +47,17 @@ namespace WattTray
         {
             this.engine = engine; this.quit = quit;
             db = new History(engine.Path);
-            Text = "WattTray  ·  能耗与散热"; Icon = icon;
+            L.Apply(O.Language);
+            Text = L.T("WattTray  ·  能耗与散热"); Icon = icon;
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true; KeyPreview = true; ResizeRedraw = true;
             search.Visible = false; search.BorderStyle = BorderStyle.None;
-            search.AccessibleName = "按进程名搜索";
+            search.AccessibleName = L.T("按进程名搜索");
             search.TextChanged += (s, a) => { skip = 0; selected = ""; Reload(); };
             search.GotFocus += (s, a) => Invalidate(); search.LostFocus += (s, a) => Invalidate();
-            picker.Format = DateTimePickerFormat.Custom; picker.CustomFormat = "yyyy 年 MM 月 dd 日";
-            picker.AccessibleName = "选择日期";
+            picker.Format = DateTimePickerFormat.Custom; picker.CustomFormat = L.DatePickerFormat;
+            picker.AccessibleName = L.T("选择日期");
             picker.MaxDate = DateTime.Today; picker.Visible = false;
             picker.ValueChanged += (s, a) => { day = picker.Value.Date; if (page == 1) Reload(); };
             Controls.Add(search); Controls.Add(picker);
@@ -88,7 +89,7 @@ namespace WattTray
             if (inputFont == null || Math.Abs(inputFont.Size - 14 * scale) > .01)
             {
                 var old = inputFont;
-                inputFont = new Font("Microsoft YaHei UI", 14 * scale, FontStyle.Regular, GraphicsUnit.Pixel);
+                inputFont = new Font(L.FontFamily, 14 * scale, FontStyle.Regular, GraphicsUnit.Pixel);
                 search.Font = picker.Font = inputFont;
                 old?.Dispose();
             }
@@ -143,11 +144,26 @@ namespace WattTray
             }
             Invalidate();
         }
+        void ApplyLanguage()
+        {
+            foreach (var f in fonts.Values) f.Dispose();
+            fonts.Clear();
+            inputFont?.Dispose(); inputFont = null;
+            Text = L.T("WattTray  ·  能耗与散热");
+            search.AccessibleName = L.T("按进程名搜索");
+            picker.AccessibleName = L.T("选择日期");
+            picker.CustomFormat = L.DatePickerFormat;
+            SizeContent();
+        }
         void Save(Options o)
         {
             bool recolor = o.Dark != O.Dark;
-            bool resample = o.IsLaptop != O.IsLaptop || o.Other != O.Other || o.Apps != O.Apps;
+            var prevLocale = L.Current;
+            L.Apply(o.Language);
+            bool relang = prevLocale != L.Current;
+            bool resample = relang || o.IsLaptop != O.IsLaptop || o.Other != O.Other || o.Apps != O.Apps;
             db.Save(o); engine.Settings = o;
+            if (relang) ApplyLanguage();
             if (resample) engine.SampleSoon();
             if (recolor) Theme();
             Reload();
@@ -155,7 +171,7 @@ namespace WattTray
         void FlipTheme() { var o = O.Copy(); o.Dark = !o.Dark; Save(o); }
         void Basis(int x)
         {
-            Segments(x, 22, 178, 36, new[] { "整机", "墙插估算" }, O.Wall ? 1 : 0, i =>
+            Segments(x, 22, 178, 36, new[] { L.T("整机"), L.T("墙插估算") }, O.Wall ? 1 : 0, i =>
             {
                 var o = O.Copy(); o.Wall = i == 1; Save(o);
             });
@@ -171,7 +187,7 @@ namespace WattTray
                 bool on = index == page;
                 if (on || Over(14, y, 152, 44)) Box(14, y, 152, 44, on ? tint : soft, 10);
                 IconAt(icon, 30, y + 12, 20, on ? teal : muted);
-                T(Pages[index], 61, y, 100, 15, on ? teal : ink, on, 0, 44);
+                T(L.T(Pages[index]), 61, y, 100, 15, on ? teal : ink, on, 0, 44);
                 if (index == 3 && engine.Fans.Active) Dot(149, y + 22, 4, teal);
                 Hit(14, y, 152, 44, () => Navigate(index));
             }
@@ -179,15 +195,15 @@ namespace WattTray
             Link(4, H - 205, "settings");
             if (Over(14, H - 155, 152, 44)) Box(14, H - 155, 152, 44, soft, 10);
             IconAt(O.Dark ? "sun" : "moon", 30, H - 143, 20, muted);
-            T(O.Dark ? "浅色模式" : "深色模式", 61, H - 155, 100, 15, ink, false, 0, 44);
+            T(L.T(O.Dark ? "浅色模式" : "深色模式"), 61, H - 155, 100, 15, ink, false, 0, 44);
             Hit(14, H - 155, 152, 44, FlipTheme);
             Line(23, H - 95, 157, H - 95, line);
             bool error = engine.Error != "", active = engine.Fans.Active, paused = engine.Fans.GamePaused;
             bool failed = engine.Fans.RestoreFailed;
             var status = error || failed ? orange : paused ? blue : teal;
             Dot(31, H - 63, 8, Alpha(status, 28)); Dot(31, H - 63, 4, status);
-            T(failed ? "交还主板失败" : error ? "采集重试中" : active ? "调速中 · 2 秒" : paused ? "游戏交还主板" : $"采集中 · {engine.Interval} 秒", 46, H - 76, 125, 14, status, true);
-            T("更新于 " + S.At.LocalDateTime.ToString("HH:mm:ss"), 23, H - 50, 148, 13, muted);
+            T(failed ? L.T("交还主板失败") : error ? L.T("采集重试中") : active ? L.T("调速中 · 2 秒") : paused ? L.T("游戏交还主板") : L.F("采集中 · {0} 秒", engine.Interval), 46, H - 76, 125, 14, status, true);
+            T(L.F("更新于 {0}", S.At.LocalDateTime.ToString("HH:mm:ss")), 23, H - 50, 148, 13, muted);
             if (failed) Hit(14, H - 92, 150, 87, () => Navigate(3), engine.Fans.Message);
             else if (error) Hit(14, H - 92, 150, 87, null, engine.Error);
         }
@@ -197,7 +213,7 @@ namespace WattTray
             g = e.Graphics; g.ScaleTransform(scale, scale);
             g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             hits.Clear(); g.Clear(bg); Sidebar();
-            T(Pages[page], X - 2, 17, 200, 25, ink, true, 0, 46);
+            T(L.T(Pages[page]), X - 2, 17, 200, 25, ink, true, 0, 46);
             switch (page)
             {
                 case 0: Overview(); break;
@@ -212,7 +228,7 @@ namespace WattTray
             if (engine.Error != "")
             {
                 Box(X, H - 60, Content, 36, ink, 8);
-                T("采集异常，正在重试。" + engine.Error, X + 14, H - 60, Content - 28, 14, panel, false, 0, 36);
+                T(L.F("采集异常，正在重试。{0}", engine.Error), X + 14, H - 60, Content - 28, 14, panel, false, 0, 36);
             }
             int grab = dragPoint >= 0 ? dragPoint : GrabPoint(mouse);
             Cursor = grab >= 0 ? (draft.Manual && grab == 0 ? Cursors.SizeNS : Cursors.SizeAll) : hit.action == null ? Cursors.Default : Cursors.Hand;

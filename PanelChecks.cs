@@ -103,6 +103,21 @@ namespace WattTray
             check(ranking.Length == 1 && selected == "Browser.exe", "search follows selection");
             search.Text = "missing"; Render();
             check(ranking.Length == 0 && selected == "", "empty search clears details");
+            // Switch UI language across EN / JA / KO via Settings switcher and render all panels + supply modal.
+            Navigate(4); Render();
+            int prefsH = 245 + (H - BaseHeight) / 3;
+            int langRowY = BodyY + 53 + 3 * ((prefsH - 65) / 4) + ((prefsH - 65) / 4) / 2;
+            foreach (var target in new[] { (mode: 2, locale: Locale.En, cx: RightEdge - 170), (mode: 3, locale: Locale.Ja, cx: RightEdge - 110), (mode: 4, locale: Locale.Ko, cx: RightEdge - 50) })
+            {
+                Navigate(4); Render();
+                Click(target.cx, langRowY);
+                check(O.Language == target.mode && L.Current == target.locale && db.Load().Language == target.mode, $"UI switches to {target.locale} and persists");
+                for (int i = 0; i < 5; i++) { Navigate(i); Render(); }
+                Navigate(0); OpenSupply(); Render(); CloseSupply(false);
+            }
+            Navigate(4); Render();
+            Click(RightEdge - 292, langRowY);
+            check(O.Language == 0, "UI language resets to auto");
         }
     }
 }

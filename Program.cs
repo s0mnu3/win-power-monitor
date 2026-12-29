@@ -73,7 +73,7 @@ namespace WattTray
                                 now.Engines = meters.GpuAvailable && now.Gpu > 0;
                                 Fans.SyncGpu(now.GpuName, now.GpuFans);
                                 bool resumed = previous != null && History.SleepBetween(previous, now) > 0;
-                                if (resumed && (Fans.Active || Fans.GamePaused)) Fans.Restore("系统已唤醒，请重新选择通道。");
+                                if (resumed && (Fans.Active || Fans.GamePaused)) Fans.Restore(L.T("系统已唤醒，请重新选择通道。"));
                                 Fans.Tick(now.Conflict, now.GpuTemp, now.HasDiscreteGpu, now.GameFull, now.GpuUtil, now.Gpu, settings.GameMode, settings.GameGpuPct, settings.GameGpuWatts);
                                 now.CpuTemp = Fans.CpuTemp;
                                 if (previous != null && !resumed && meters.Package > 0 && meters.Package < 2000)
@@ -85,7 +85,7 @@ namespace WattTray
                                 {
                                     now.Cpu = Fans.CpuPower; now.CpuSource = "LHM";
                                 }
-                                else now.CpuSource = previous == null || resumed ? "等待采样" : "系统未提供 CPU 封装功耗";
+                                else now.CpuSource = L.T(previous == null || resumed ? "等待采样" : "系统未提供 CPU 封装功耗");
                                 double core = meters.Cores > 0 && meters.Cores <= now.Cpu ? meters.Cores : Math.Max(0, now.Cpu - settings.CpuBase);
                                 double gpuAlloc = now.HasDiscreteGpu ? Math.Max(0, now.Gpu - settings.GpuBase) : 0;
                                 Processes.Allocate(now.Apps, core, gpuAlloc);
@@ -104,7 +104,7 @@ namespace WattTray
                 }
                 catch (Exception ex)
                 {
-                    Fans.Restore("采集异常，已请求恢复主板控制。");
+                    Fans.Restore(L.T("采集异常，已请求恢复主板控制。"), alert: true);
                     if (Error != ex.Message) EventLog.Note("采集异常 " + ex.GetType().Name);
                     Error = ex.Message;
                     Updated?.Invoke();
@@ -128,6 +128,8 @@ namespace WattTray
         readonly Control dispatch = new Control();
         readonly RegisteredWaitHandle wait, waitStop;
         Dashboard window;
+        ToolStripMenuItem mOpen, mFans, mRestore, mExit;
+        Locale lastLocale;
         string lastNote = "";
         bool closing;
         public Tray(Engine e, EventWaitHandle show, bool hidden, bool fanPage, EventWaitHandle stopEvent = null)
@@ -135,12 +137,13 @@ namespace WattTray
             engine = e;
             icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             var menu = new ContextMenuStrip();
-            menu.Items.Add("打开 WattTray", null, (s, a) => Open());
-            menu.Items.Add("风扇散热", null, (s, a) => Open(3));
-            menu.Items.Add("恢复主板控制", null, (s, a) => engine.Fans.Restore());
+            mOpen = (ToolStripMenuItem)menu.Items.Add("", null, (s, a) => Open());
+            mFans = (ToolStripMenuItem)menu.Items.Add("", null, (s, a) => Open(3));
+            mRestore = (ToolStripMenuItem)menu.Items.Add("", null, (s, a) => engine.Fans.Restore());
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("退出并停止记录", null, (s, a) => ExitThread());
-            notify = new NotifyIcon { Icon = icon, Visible = true, Text = "WattTray · 正在采样", ContextMenuStrip = menu };
+            mExit = (ToolStripMenuItem)menu.Items.Add("", null, (s, a) => ExitThread());
+            UpdateMenuText();
+            notify = new NotifyIcon { Icon = icon, Visible = true, Text = L.T("WattTray · 正在采样"), ContextMenuStrip = menu };
             notify.MouseClick += (s, a) => { if (a.Button == MouseButtons.Left) Open(); };
             dispatch.CreateControl();
             wait = ThreadPool.RegisterWaitForSingleObject(show, (o, b) => Post(() => Open()), null, -1, false);
@@ -151,10 +154,18 @@ namespace WattTray
             if (!hidden) Open(fanPage ? 3 : 0);
             e.Start();
         }
+        void UpdateMenuText()
+        {
+            lastLocale = L.Current;
+            mOpen.Text = L.T("打开 WattTray");
+            mFans.Text = L.T("风扇散热");
+            mRestore.Text = L.T("恢复主板控制");
+            mExit.Text = L.T("退出并停止记录");
+        }
         void Power(object s, PowerModeChangedEventArgs e)
         {
             if (e.Mode == PowerModes.Suspend && (engine.Fans.Active || engine.Fans.GamePaused))
-                engine.Fans.Restore("进入睡眠，已请求恢复主板控制。");
+                engine.Fans.Restore(L.T("进入睡眠，已请求恢复主板控制。"));
             if (e.Mode == PowerModes.StatusChange || e.Mode == PowerModes.Resume) engine.SampleSoon();
         }
         void Ending(object s, SessionEndingEventArgs e) { if (engine.Fans.Active) engine.Fans.Restore(); }
@@ -176,18 +187,17 @@ namespace WattTray
         }
         void Refresh()
         {
+            if (lastLocale != L.Current) UpdateMenuText();
             var s = engine.Latest;
             string F(double v) => v > 0 ? v.ToString("0.0") + " W" : "—";
-            string gpuLine = s.IntegratedOnly ? "核显不另计" : s.GpuSleeping ? "独显休眠" : $"GPU  {F(s.Gpu)}";
-            notify.Text = engine.Fans.RestoreFailed ? "WattTray · 交还主板失败，请立即检查散热" :
-                engine.Error.Length > 0 ? "WattTray · 采集异常，正在重试" : $"CPU  {F(s.Cpu)}    {gpuLine}\n{(engine.Fans.Active ? "调速中" : engine.Fans.GamePaused ? "游戏交还主板" : s.Complete ? "整机估算" : "读数不全")}  {F(s.Complete ? s.Watts : 0)}";
+            string gpuLine = s.IntegratedOnly ? L.T("核显不另计") : s.GpuSleeping ? L.T("独显休眠") : $"GPU  {F(s.Gpu)}";
+            string tip = engine.Fans.RestoreFailed ? L.T("WattTray · 交还主板失败，请立即检查散热") :
+                engine.Error.Length > 0 ? L.T("WattTray · 采集异常，正在重试") : $"CPU  {F(s.Cpu)}    {gpuLine}\n{(engine.Fans.Active ? L.T("调速中") : engine.Fans.GamePaused ? L.T("游戏交还主板") : s.Complete ? L.T("整机估算") : L.T("读数不全"))}  {F(s.Complete ? s.Watts : 0)}";
+            notify.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
             if (window != null && !window.IsDisposed) window.Reload();
             string note = engine.Fans.Message;
-            if (note != lastNote)
-            {
-                if (note.Contains("失败") || note.Contains("异常") || note.Contains("中断") || note.Contains("未确认"))
-                    notify.ShowBalloonTip(5000, "WattTray · 风扇", note, ToolTipIcon.Warning);
-            }
+            if (note != lastNote && engine.Fans.Alert && !string.IsNullOrEmpty(note))
+                notify.ShowBalloonTip(5000, L.T("WattTray · 风扇"), note, ToolTipIcon.Warning);
             lastNote = note;
         }
         protected override void ExitThreadCore()

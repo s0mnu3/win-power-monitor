@@ -61,7 +61,7 @@ namespace WattTray
         {
             int id = size + (bold ? 100 : 0) + (numeric ? 200 : 0);
             if (!fonts.TryGetValue(id, out var f))
-                fonts[id] = f = new Font(numeric ? "Segoe UI" : "Microsoft YaHei UI", size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+                fonts[id] = f = new Font(numeric ? "Segoe UI" : L.FontFamily, size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
             return f;
         }
         void T(string text, int x, int y, int w, int size = 14, Color color = default, bool bold = false, int align = 0, int height = 26, bool numeric = false)
@@ -132,11 +132,12 @@ namespace WattTray
         static string Energy(double wh) => wh >= 1000 ? $"{wh / 1000:0.000} kWh" : $"{wh:0.00} Wh";
         static string Power(double w) => w > 0 ? $"{w:0.0} W" : "—";
         static string Temp(double t) => t > 0 ? $"{t:0} °C" : "—";
-        static string Duration(double s) => s >= 3600 ? $"{(int)(s / 3600)} 小时 {(int)(s % 3600 / 60)} 分" : s >= 60 ? $"{(int)(s / 60)} 分 {(int)(s % 60)} 秒" : $"{s:0} 秒";
+        static string Duration(double s) => L.FormatDuration(s);
         string Cost(double wh)
         {
             double cost = wh * O.Rate / 1000;
-            return cost > 0 && cost < .001 ? "< ¥ 0.001" : "¥ " + cost.ToString("0.000");
+            string sym = L.Currency;
+            return cost > 0 && cost < .001 ? $"< {sym} 0.001" : $"{sym} {cost:0.000}";
         }
         // A single vector set so icons stay sharp across per-monitor scaling factors.
         void IconAt(string name, int x, int y, int size, Color color)
