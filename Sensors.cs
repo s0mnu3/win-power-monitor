@@ -67,6 +67,32 @@ namespace WattTray
             catch { return false; }
         }
 
+        // Windows SYSTEM_BATTERY_STATE. Rate is signed mW even though the native field is a DWORD.
+        [StructLayout(LayoutKind.Sequential, Size = 32)]
+        struct BatteryState
+        {
+            public byte Ac, Present, Charging, Discharging;
+            public uint Spare, MaxCapacity, Remaining;
+            public int Rate;
+        }
+        [DllImport("powrprof.dll")]
+        static extern uint CallNtPowerInformation(int level, IntPtr input, int inputLength, out BatteryState output, int outputLength);
+
+        public static void ReadSupply(Sample sample)
+        {
+            var status = SystemInformation.PowerStatus;
+            sample.Line = status.PowerLineStatus;
+            var flags = status.BatteryChargeStatus;
+            if (flags == BatteryChargeStatus.Unknown || (flags & BatteryChargeStatus.NoSystemBattery) != 0) return;
+            sample.Charging = (flags & BatteryChargeStatus.Charging) != 0;
+            float fraction = status.BatteryLifePercent;
+            if (fraction >= 0 && fraction <= 1) sample.BatteryPercent = (int)Math.Round(fraction * 100);
+            if (CallNtPowerInformation(5, IntPtr.Zero, 0, out var state, Marshal.SizeOf<BatteryState>()) == 0 &&
+                state.Present != 0 && state.Rate > -1000000 && state.Rate < 1000000 &&
+                ((state.Discharging != 0 && state.Rate < 0) || (state.Charging != 0 && state.Rate > 0)))
+                sample.BatteryRate = state.Rate / 1000.0;
+        }
+
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern uint GetSystemFirmwareTable(uint signature, uint tableId, byte[] buffer, uint size);
 
@@ -231,7 +257,6 @@ namespace WattTray
         {
             if (string.IsNullOrEmpty(luidFilter)) return true;
             if (string.IsNullOrEmpty(instance)) return false;
-            if (instance.IndexOf("luid_", StringComparison.OrdinalIgnoreCase) < 0) return true;
             return instance.IndexOf(luidFilter, StringComparison.OrdinalIgnoreCase) >= 0;
         }
         public void Read()
@@ -314,7 +339,7 @@ namespace WattTray
         public string Name = "GPU";
         public double Power, Temp;
         public int Util = -1;
-        public bool Online;
+        public bool Online, Detected;
         public GpuFan[] Fans = Array.Empty<GpuFan>();
         public void Read()
         {
@@ -327,6 +352,7 @@ namespace WattTray
                     retry = Host.Ticks + (string.IsNullOrEmpty(Host.NvidiaLuid) ? 300 : 60);
                     if (!init) init = nvmlInit_v2() == 0;
                     if (!init || nvmlDeviceGetHandleByIndex_v2(0, out device) != 0) return;
+                    Detected = true;
                     var text = new System.Text.StringBuilder(128);
                     if (nvmlDeviceGetName(device, text, text.Capacity) == 0) Name = text.ToString();
                 }

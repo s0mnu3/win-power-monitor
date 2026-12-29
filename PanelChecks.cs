@@ -51,7 +51,15 @@ namespace WattTray
             Click(fx + 595, fy + 547);
             S.Cpu = 15; S.Gpu = 0; S.IntegratedOnly = true; S.HasDiscreteGpu = false; S.GpuName = "AMD Radeon(TM) Graphics";
             Navigate(0); Render();
+            S.Line = PowerLineStatus.Offline; S.BatteryPercent = 64; S.BatteryRate = -21;
+            Render();
+            check(S.WallWatts(O) == 0 && S.Watts > 0, "battery overview keeps the wall and device readings separate");
+            S.Line = PowerLineStatus.Online; S.BatteryRate = 0;
             Navigate(4); Render();
+            Click(X + (Content - 16) / 2 - 96, BodyY + 30);
+            check(showCalibration, "advanced calibration expands on demand");
+            Click(X + (Content - 16) / 2 - 96, BodyY + 30);
+            check(!showCalibration, "calibration controls collapse");
             check(O.IsLaptop && db.Load().DeviceMode == 2 && S.Complete, "laptop mode & iGPU overview render cleanly");
             // Restore desktop mode for remaining fan checks.
             Click(RightEdge - 140, BodyY + 245 + (H - BaseHeight) / 3 + 16 + 28);

@@ -3,6 +3,7 @@ using System.Linq;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.IO;
+using System.Windows.Forms;
 
 namespace WattTray
 {
@@ -69,8 +70,10 @@ namespace WattTray
         public bool Apps = true, Use115 = false;
         public int Grade = 4, GameMode = 2, GameGpuPct = 35, DeviceMode = 0;
         public double GameGpuWatts = 75;
-        public bool IsLaptop => DeviceMode == 2 || (DeviceMode == 0 && Host.DetectedLaptop);
-        public string DeviceLabel => DeviceMode == 0 ? $"自动 ({Host.DetectedDeviceName})" : DeviceMode == 2 ? "笔记本" : "台式机";
+        readonly bool autoLaptop;
+        public Options(bool? detectedLaptop = null) { autoLaptop = detectedLaptop ?? Host.DetectedLaptop; }
+        public bool IsLaptop => DeviceMode == 2 || (DeviceMode == 0 && autoLaptop);
+        public string DeviceLabel => DeviceMode == 0 ? (IsLaptop ? "自动 (笔记本)" : "自动 (台式机)") : DeviceMode == 2 ? "笔记本" : "台式机";
         public string Level => Supply.GradeName(Grade, IsLaptop);
         public string ShortLevel => Supply.ShortGradeName(Grade, IsLaptop);
         public string SupplyTag => IsLaptop ? Level : "80 PLUS " + Level;
@@ -96,6 +99,20 @@ namespace WattTray
             if (IsLaptop != wasLaptop) { ApplyDeviceDefaults(IsLaptop); return true; }
             return false;
         }
+        // v1.2 used desktop-only presets. Keep individual user calibrations.
+        public void MigrateLaptop()
+        {
+            var desktop = new Options(false);
+            var laptop = new Options(true);
+            laptop.ApplyDeviceDefaults(true);
+            Rated = laptop.Rated;
+            Grade = laptop.Grade;
+            if (Other == desktop.Other) Other = laptop.Other;
+            if (Sleep == desktop.Sleep) Sleep = laptop.Sleep;
+            if (CpuBase == desktop.CpuBase) CpuBase = laptop.CpuBase;
+            if (GpuBase == desktop.GpuBase) GpuBase = laptop.GpuBase;
+            if (GameGpuWatts == desktop.GameGpuWatts) GameGpuWatts = laptop.GameGpuWatts;
+        }
         public Options Copy() => (Options)MemberwiseClone();
     }
     sealed class Sample
@@ -108,6 +125,20 @@ namespace WattTray
         public int GpuUtil = -1;
         public double Watts => Cpu + Gpu + Other;
         public bool Complete => Cpu > 0 && (Gpu > 0 || IntegratedOnly);
+        public bool GpuFeedbackOk => !HasDiscreteGpu || (GpuTemp > 0 && Gpu > 0);
+        public void IdentifyGpu(string integrated, string other, bool nvidia, string name)
+        {
+            HasDiscreteGpu = nvidia || !string.IsNullOrEmpty(other);
+            IntegratedOnly = !HasDiscreteGpu && !string.IsNullOrEmpty(integrated);
+            GpuName = nvidia ? (name == "GPU" ? "NVIDIA GPU" : name)
+                : HasDiscreteGpu ? other : IntegratedOnly ? integrated : "GPU";
+        }
+        public PowerLineStatus Line = PowerLineStatus.Online;
+        public bool PluggedIn => Line == PowerLineStatus.Online;
+        public int BatteryPercent = -1;
+        public double BatteryRate;
+        public bool Charging;
+        public double WallWatts(Options o) => PluggedIn ? o.Input(Watts) : 0;
         public double Input;
         public GpuFan[] GpuFans = Array.Empty<GpuFan>();
         public Dictionary<string, Share> Apps = new Dictionary<string, Share>();
@@ -155,17 +186,20 @@ namespace WattTray
             db.Exec("CREATE TABLE IF NOT EXISTS apps(h INTEGER,name TEXT COLLATE NOCASE,cpu REAL,gpu REAL,PRIMARY KEY(h,name)) WITHOUT ROWID");
             db.Exec("CREATE TABLE IF NOT EXISTS sleeps(ts INTEGER PRIMARY KEY,seconds REAL,wh REAL)");
         }
-        public Options Load()
+        public Options Load(bool? detectedLaptop = null)
         {
-            var o = new Options();
+            var o = new Options(detectedLaptop);
             int count = 0;
+            bool hasDeviceMode = false;
             db.Each("SELECT key,value FROM prefs", r =>
             {
                 count++;
                 var f = typeof(Options).GetField(r.Text(0));
+                if (r.Text(0) == nameof(Options.DeviceMode)) hasDeviceMode = true;
                 if (f != null) f.SetValue(o, Convert.ChangeType(r[1], f.FieldType));
             });
-            if (count == 0) o.ApplyDeviceDefaults(Host.DetectedLaptop);
+            if (count == 0) o.ApplyDeviceDefaults(o.IsLaptop);
+            else if (!hasDeviceMode && o.IsLaptop) o.MigrateLaptop();
             if (o.DeviceMode < 0 || o.DeviceMode > 2) o.DeviceMode = 0;
             bool laptop = o.IsLaptop;
             if (o.Grade < 0 || o.Grade >= Supply.GradesFor(laptop).Length) o.Grade = Supply.DefaultGrade(laptop);
@@ -211,12 +245,17 @@ namespace WattTray
                 }
                 if (sleep > 0)
                 {
-                    db.Exec("INSERT OR REPLACE INTO sleeps VALUES(?,?,?)", stamp, sleep, sleep * o.Sleep / 3600);
-                    Split(b.At.AddSeconds(-seconds), sleep, (h, s) => WriteHour(h, 0, s, b, o));
+                    // The precise time of an unplug during sleep is unknown.
+                    double sleepInput = a.PluggedIn && b.PluggedIn ? o.Sleep : 0;
+                    db.Exec("INSERT OR REPLACE INTO sleeps VALUES(?,?,?)", stamp, sleep, sleep * sleepInput / 3600);
+                    Split(b.At.AddSeconds(-seconds), sleep, (h, s) => WriteHour(h, 0, s, b, o, sleepInput));
                 }
                 if (active <= 0 || active > 20 || (b.Cpu == 0 && b.Gpu == 0)) return;
-                db.Exec("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?,?)", stamp, b.Cpu, b.Gpu, b.Other, b.CpuTemp, b.GpuTemp, o.Input(b.Watts));
-                Split(b.At.AddSeconds(-active), active, (h, s) => WriteHour(h, s, 0, b, o));
+                double input = b.WallWatts(o);
+                // Preserve a real zero on battery and a gap for unknown supply.
+                db.Exec("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?,NULLIF(?,-1))", stamp, b.Cpu, b.Gpu, b.Other, b.CpuTemp, b.GpuTemp,
+                    b.Line == PowerLineStatus.Unknown ? -1 : input);
+                Split(b.At.AddSeconds(-active), active, (h, s) => WriteHour(h, s, 0, b, o, input));
             });
         }
         // Advance on the UTC timeline, then bucket by local clock. Repeated hours are combined.
@@ -231,7 +270,7 @@ namespace WattTray
                 start = start.AddTicks((long)Math.Round(duration * TimeSpan.TicksPerSecond));
             }
         }
-        void WriteHour(long h, double active, double sleep, Sample b, Options o)
+        void WriteHour(long h, double active, double sleep, Sample b, Options o, double wallWatts)
         {
             double k = active / 3600;
             db.Exec(@"INSERT INTO hours VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(h) DO UPDATE SET
@@ -240,7 +279,7 @@ namespace WattTray
                 cs=cs+excluded.cs,gs=gs+excluded.gs,acRun=acRun+excluded.acRun,acSleep=acSleep+excluded.acSleep,
                 acPeak=max(acPeak,excluded.acPeak)", h, b.Cpu * k, b.Gpu * k, b.Other * k, active, sleep, sleep * o.Sleep * Supply.StandbyEfficiency / 3600,
                 active > 0 ? b.Watts : 0, b.Cpu > 0 ? active : 0, b.Gpu > 0 ? active : 0,
-                o.Input(b.Watts) * k, sleep * o.Sleep / 3600, active > 0 ? o.Input(b.Watts) : 0);
+                wallWatts * k, sleep * wallWatts / 3600, active > 0 ? wallWatts : 0);
             if (active > 0 && o.Apps)
                 foreach (var pair in b.Apps)
                     if (pair.Value.Sum > 0) db.Exec(@"INSERT INTO apps VALUES(?,?,?,?) ON CONFLICT(h,name)
@@ -277,7 +316,7 @@ namespace WattTray
         public List<Sample> Recent()
         {
             var data = new List<Sample>();
-            db.Each("SELECT ts,cpu,gpu,other,input FROM samples WHERE ts>=? ORDER BY ts", r =>
+            db.Each("SELECT ts,cpu,gpu,other,IFNULL(input,-1) FROM samples WHERE ts>=? ORDER BY ts", r =>
                 data.Add(new Sample { At = DateTimeOffset.FromUnixTimeSeconds((long)r[0]), Cpu = r[1], Gpu = r[2], Other = r[3], Input = r[4] }),
                 DateTimeOffset.Now.ToUnixTimeSeconds() - 3600);
             return data;

@@ -34,8 +34,9 @@ namespace WattTray
 
         void PowerCard(Sample s, Total today, int w, int h)
         {
-            bool full = s.Complete;
-            double input = O.Input(s.Watts);
+            bool full = s.Complete && s.PluggedIn;
+            double input = s.WallWatts(O);
+            bool battery = s.Line == System.Windows.Forms.PowerLineStatus.Offline;
             int x = X, y = BodyY;
             var pale = C(0xC2E4E0); var mint = C(0x67F4D1);
             using (var shape = Rounded(x, y, w, h, 16))
@@ -44,10 +45,13 @@ namespace WattTray
             IconAt("plug", x + 18, y + 16, 19, mint);
             T(O.Wall ? "墙插功耗估算" : "整机功耗估算", x + 43, y + 12, w - 144, 15, Color.White, true, 0, 27);
             double value = O.Wall ? input : s.Watts;
-            Figure(s.Cpu + s.Gpu > 0 ? value.ToString("0.0") : "—", "W", x + 18, y + 41, w - 122, value >= 1000 ? 33 : 38, Color.White, pale);
-            T(full ? $"今日峰值   {Power(O.Wall ? today.AcPeak : today.Peak)}" : s.Cpu + s.Gpu > 0 ? "部分设备缺少读数" : "等待硬件读数", x + 18, y + 106, w - 126, 12, pale);
+            string reading = O.Wall && !s.PluggedIn ? (battery ? "0.0" : "—") : s.Cpu + s.Gpu > 0 ? value.ToString("0.0") : "—";
+            Figure(reading, "W", x + 18, y + 41, w - 122, value >= 1000 ? 33 : 38, Color.White, pale);
+            string detail = !s.PluggedIn ? (battery ? "电池供电 · 暂停计费" : "供电未知 · 暂停计费")
+                : full ? $"今日峰值   {Power(O.Wall ? today.AcPeak : today.Peak)}" : s.Cpu + s.Gpu > 0 ? "部分设备缺少读数" : "等待硬件读数";
+            T(detail, x + 18, y + 106, w - 126, 12, pale);
             int cx = x + w - 58, cy = y + 68;
-            double ratio = full ? s.Watts / O.Rated : 0;
+            double ratio = battery && s.BatteryPercent >= 0 ? s.BatteryPercent / 100.0 : full ? s.Watts / O.Rated : 0;
             using (var arc = new Pen(Alpha(mint, 48), 7) { StartCap = LineCap.Round, EndCap = LineCap.Round })
             {
                 g.DrawArc(arc, cx - 38, cy - 38, 76, 76, 133, 274);
@@ -60,8 +64,8 @@ namespace WattTray
                     Dot(cx + (float)Math.Cos(a) * 38, cy + (float)Math.Sin(a) * 38, 2.8f, Color.White);
                 }
             }
-            T(full ? $"{ratio * 100:0.0}%" : "—", cx - 40, cy - 18, 80, 17, Color.White, true, 1, 24, true);
-            T(O.IsLaptop ? "适配器负载" : "电源负载", cx - 36, cy + 4, 72, 11, pale, false, 1);
+            T(battery && s.BatteryPercent >= 0 ? $"{s.BatteryPercent}%" : full ? $"{ratio * 100:0.0}%" : "—", cx - 40, cy - 18, 80, 17, Color.White, true, 1, 24, true);
+            T(battery ? "剩余电量" : O.IsLaptop ? "适配器负载" : "电源负载", cx - 36, cy + 4, 72, 11, pale, false, 1);
             T($"{O.Rated:0} W {O.ShortLevel}", cx - 54, y + 108, 108, 12, pale, false, 1);
             Hit(x + w - 114, y + 8, 108, h - 16, OpenSupply, "点击切换设备类型与电源规格");
         }
@@ -73,7 +77,7 @@ namespace WattTray
             bool igpuCard = !cpu && s.IntegratedOnly;
             double watts = cpu ? s.Cpu : s.Gpu, temp = cpu ? s.CpuTemp : s.GpuTemp, energy = cpu ? t.Cpu : t.Gpu;
             string model = cpu ? CpuModel : s.GpuName.Replace("NVIDIA GeForce ", "GeForce ");
-            string source = cpu ? (s.IntegratedOnly ? s.CpuSource + "（含核显）" : s.CpuSource) : igpuCard ? "集成显卡 · 功耗计入 CPU 封装" : s.Gpu > 0 ? "NVML" : "等待采样";
+            string source = cpu ? (s.IntegratedOnly ? s.CpuSource + "（含核显）" : s.CpuSource) : igpuCard ? "集成显卡 · 功耗计入 CPU 封装" : s.Gpu > 0 ? "NVML" : "暂无显卡功耗读数";
             Card(x, y, w, h);
             Box(x + 15, y + 14, 34, 34, Alpha(color, 30), 10);
             IconAt(cpu ? "cpu" : "gpu", x + 21, y + 20, 22, color);
@@ -99,6 +103,18 @@ namespace WattTray
         {
             int y = BodyY;
             Card(x, y, w, h);
+            if (!s.PluggedIn || s.Charging || s.BatteryRate != 0)
+            {
+                string state = !s.PluggedIn ? (s.Line == System.Windows.Forms.PowerLineStatus.Offline ? "电池供电" : "供电未知")
+                    : s.BatteryRate < 0 ? "辅助放电" : "充电中";
+                T(state, x + 15, y + 11, w - 104, 15, ink, true, 0, 28);
+                if (s.BatteryPercent >= 0) T($"{s.BatteryPercent}%", x + w - 90, y + 11, 75, 15, teal, true, 2, 28);
+                T(s.BatteryRate == 0 ? "暂无充放电功率" : (s.BatteryRate > 0 ? "充电 " : "放电 ") + Power(Math.Abs(s.BatteryRate)), x + 15, y + 50, w - 30, 18, ink, true);
+                Line(x + 15, y + 96, x + w - 15, y + 96, line);
+                T(s.PluggedIn ? "墙插估算不含电池充电" : "整机用电继续按硬件读数统计", x + 15, y + 106, w - 30, 12, muted);
+                Hit(x, y, w, h, OpenSupply, "电池读数来自 Windows，点击查看适配器规格");
+                return;
+            }
             T(O.IsLaptop ? "适配器效率" : "电源效率", x + 15, y + 11, 88, 15, ink, true, 0, 28);
             Button($"{O.Rated:0}W {O.ShortLevel}", x + 102, y + 11, w - 116, OpenSupply, h: 28, icon: "down");
             bool full = s.Complete;

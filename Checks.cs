@@ -8,6 +8,26 @@ using System.Windows.Forms;
 
 namespace WattTray
 {
+    sealed partial class FanHub
+    {
+        // No hardware is opened. A missing control simulates a failed SetDefault.
+        internal static bool TestRestoreFailure()
+        {
+            using (var hub = new FanHub())
+            {
+                var plan = new FanPlan { Manual = true, Fixed = 0 };
+                hub.channels.Add("test", new Channel { Key = "test", Plan = plan, Target = 0 });
+                hub.pausedPlans.Add("test", plan);
+                hub.GamePaused = hub.Active = true;
+                hub.Restore("test", true);
+                hub.Scan();
+                hub.Snapshot(out string message);
+                return hub.RestoreFailed && message.Contains("失败") && !hub.Active && !hub.GamePaused &&
+                    hub.pausedPlans.Count == 0 && !hub.requested && hub.failedRestores.Contains("test");
+            }
+        }
+    }
+
     static class Checks
     {
         static void Assert(bool ok, string message)
@@ -24,6 +44,31 @@ namespace WattTray
                 var midnight = new DateTimeOffset(DateTime.Today);
                 using (var store = new History(path))
                 {
+                    Assert(store.Load(true).Other == 8 && store.Load(false).Other == 25, "automatic defaults on an empty database");
+                    store.Save(new Options { Rate = .72, Dark = true, CpuBase = 9 });
+                    store.db.Exec("DELETE FROM prefs WHERE key='DeviceMode'");
+                    var migrated = store.Load(true);
+                    Assert(migrated.IsLaptop && migrated.Rated == 100 && migrated.Grade == 2 && migrated.Other == 8 &&
+                        migrated.Sleep == .8 && migrated.GpuBase == 3 && migrated.GameGpuWatts == 55, "v1.2 laptop migration");
+                    Assert(migrated.CpuBase == 9 && migrated.Rate == .72 && migrated.Dark && store.Load(false).Other == 25, "legacy calibrations and desktop profiles preserved");
+                    migrated.Other = 25;
+                    store.Save(migrated);
+                    Assert(store.Load(true).Other == 25, "migration does not overwrite saved v1.3 values");
+                    var start = new DateTimeOffset(DateTime.Today.AddDays(-3).AddHours(10));
+                    var on = new Sample { At = start, Time = 1, Awake = 1 };
+                    var battery = new Sample { At = start.AddSeconds(10), Time = 11, Awake = 11, Line = PowerLineStatus.Offline, Cpu = 20, Other = 8 };
+                    store.Record(on, battery, migrated);
+                    var unplugged = store.Range(start.LocalDateTime, 1)[0];
+                    Assert(unplugged.Ac == 0 && unplugged.AcPeak == 0 && unplugged.All > 0 && unplugged.Peak == 28, "battery keeps DC energy without charging wall Wh");
+                    var wake = new Sample { At = start.AddSeconds(610), Time = 611, Awake = 11 };
+                    store.Record(battery, wake, migrated);
+                    var slept = store.Range(start.LocalDateTime, 1)[0];
+                    Assert(slept.Ac == 0 && slept.SleepWh > 0 && slept.Sleep == 600, "unplugged sleep does not add wall energy");
+                    var connected = new Sample { At = start.AddSeconds(615), Time = 616, Awake = 16, Cpu = 20, Other = 8, Charging = true };
+                    store.Record(wake, connected, migrated);
+                    Assert(Math.Abs(store.Range(start.LocalDateTime, 1)[0].Ac - migrated.Input(28) * 5 / 3600) < 1e-8, "wall energy resumes on AC");
+                    connected.Line = PowerLineStatus.Unknown;
+                    Assert(connected.WallWatts(migrated) == 0, "unknown power source pauses billing");
                     store.Save(o);
                     var a = new Sample { At = midnight.AddSeconds(-2), Time = 10, Awake = 10 };
                     var b = new Sample { At = midnight.AddSeconds(3), Time = 15, Awake = 15, Cpu = 40, Gpu = 20, Other = 30 };
@@ -86,6 +131,17 @@ namespace WattTray
                     Assert(Host.IsIntegratedAdapter(0x8086, "Intel(R) Iris(R) Xe Graphics", 128UL * 1024 * 1024) && Host.IsIntegratedAdapter(0x1002, "AMD Radeon(TM) Graphics", 512UL * 1024 * 1024) && !Host.IsIntegratedAdapter(0x10DE, "NVIDIA GeForce RTX 2060", 6UL * 1024 * 1024 * 1024) && !Host.IsIntegratedAdapter(0x1002, "AMD Radeon RX 7800 XT", 16UL * 1024 * 1024 * 1024), "integrated vs discrete GPU detection");
                     var igpuSample = new Sample { Cpu = 18.5, Gpu = 0, Other = 8, IntegratedOnly = true, HasDiscreteGpu = false };
                     Assert(igpuSample.Complete && Math.Abs(igpuSample.Watts - 26.5) < 1e-9, "iGPU-only sample complete without double counting");
+                    igpuSample.IdentifyGpu("Intel Graphics", "", true, "GPU");
+                    Assert(!igpuSample.Complete && igpuSample.HasDiscreteGpu && !igpuSample.IntegratedOnly && !igpuSample.GpuFeedbackOk, "offline NVIDIA on hybrid system is not iGPU-only");
+                    igpuSample.IdentifyGpu("", "", true, "GPU");
+                    Assert(!igpuSample.Complete && !igpuSample.IntegratedOnly && !igpuSample.GpuFeedbackOk, "NVIDIA power outage on desktop");
+                    igpuSample.IdentifyGpu("Intel Graphics", "Radeon RX", false, "GPU");
+                    Assert(!igpuSample.Complete && !igpuSample.IntegratedOnly && !igpuSample.GpuFeedbackOk, "unmetered discrete GPU is not integrated");
+                    igpuSample.IdentifyGpu("Intel Graphics", "", false, "GPU");
+                    Assert(igpuSample.Complete && igpuSample.GpuFeedbackOk && igpuSample.IntegratedOnly, "integrated GPU does not require discrete telemetry");
+                    igpuSample.IdentifyGpu("", "", false, "GPU");
+                    Assert(!igpuSample.Complete && !igpuSample.IntegratedOnly, "unknown hardware is not identified as integrated");
+                    Assert(!Meters.MatchesGpuLuid("pid_1234_phys_0", "luid_0x00000000_0x0000D5FB"), "reject unattributed GPU engines");
                     Assert(Meters.MatchesGpuLuid("pid_1234_luid_0x00000000_0x0000D5FB_phys_0_eng_0_engtype_3D", "luid_0x00000000_0x0000D5FB") && !Meters.MatchesGpuLuid("pid_1234_luid_0x00000000_0x0000AAAA_phys_0_eng_0_engtype_3D", "luid_0x00000000_0x0000D5FB"), "hybrid GPU engine LUID filtering");
                     var laptopOpt = new Options { DeviceMode = 1 };
                     Assert(laptopOpt.SetDeviceMode(2) && laptopOpt.IsLaptop && laptopOpt.Rated == 100 && laptopOpt.Grade == 2 && Math.Abs(laptopOpt.Other - 8) < 1e-9 && Math.Abs(laptopOpt.Sleep - .8) < 1e-9 && Math.Abs(laptopOpt.GpuBase - 3) < 1e-9 && Math.Abs(laptopOpt.CpuBase - 5) < 1e-9 && Math.Abs(laptopOpt.Rate - .60) < 1e-9, "laptop mode applies laptop defaults and keeps rate");
@@ -124,6 +180,9 @@ namespace WattTray
                     Assert(FanHub.IsHighGpuOrGame(true, 5, 40, 35, 75) && FanHub.IsHighGpuOrGame(false, 40, 50, 35, 75) && FanHub.IsHighGpuOrGame(false, 10, 85, 35, 75), "fullscreen 3D or high GPU load triggers handback");
                     Assert(!FanHub.IsCalmGpu(false, 25, 50, 35, 75) && !FanHub.IsCalmGpu(false, 10, 65, 35, 75), "game resume hysteresis prevents loading screen flapping");
                     Assert(new Options().GameMode == 2, "default game fan policy is auto-resume");
+                    Assert(!FanHub.IsCalmGpu(false, -1, 0, 35, 75) && !FanHub.IsCalmGpu(false, 5, 0, 35, 75) &&
+                        !FanHub.IsCalmGpu(false, -1, 19, 35, 75), "missing GPU readings cannot start cooldown");
+                    Assert(FanHub.TestRestoreFailure(), "failed handback cancels all pending fan writes and preserves the error");
                     Assert(new SafeDefaults().GetValue("/lpc/control/1/control/value", "0") == "100", "control initialization duty");
                 }
                 using (var engine = new Engine(path))

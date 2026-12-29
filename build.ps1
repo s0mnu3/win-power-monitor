@@ -7,7 +7,10 @@ try {
     if ($LASTEXITCODE) { throw "Publish failed" }
     & .\dist\WattTray\WattTray.exe --test | Out-Host
     if ($LASTEXITCODE) { throw "Self-test failed" }
-    Copy-Item -LiteralPath .\README.md -Destination .\dist\WattTray\README.md
+    # Link to screenshots without bundling the image gallery or loading it automatically.
+    $readme = Get-Content -Raw -Encoding UTF8 -LiteralPath .\README.md
+    $readme -replace '!\[([^\]]+)\]\(docs/([^)]+)\)', '[$1](https://github.com/s0mnu3/win-power-monitor/blob/main/docs/$2)' |
+        Set-Content -Encoding UTF8 -LiteralPath .\dist\WattTray\README.md
     Copy-Item -LiteralPath .\CHANGELOG.md,.\install.ps1 -Destination .\dist\WattTray
     New-Item -ItemType Directory -Path .\dist\WattTray\licenses -Force | Out-Null
     Copy-Item -Path .\licenses\*.txt -Destination .\dist\WattTray\licenses

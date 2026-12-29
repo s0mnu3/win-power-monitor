@@ -111,7 +111,7 @@ namespace WattTray
             page = i; supplyDraft = null;
             search.Visible = i == 2; picker.Visible = i == 1;
             if (i == 1) { picker.MaxDate = DateTime.Today; picker.Value = day; }
-            if (i == 3 && Host.Admin && !S.Conflict && !fans.Any(c => !c.IsGpu) && !engine.Fans.Active) engine.Scan();
+            if (i == 3 && Host.Admin && !S.Conflict && FanHub.Driver && !fans.Any(c => !c.IsGpu) && !engine.Fans.Active) engine.Scan();
             Reload();
         }
         public void Reload()
@@ -146,7 +146,9 @@ namespace WattTray
         void Save(Options o)
         {
             bool recolor = o.Dark != O.Dark;
+            bool resample = o.IsLaptop != O.IsLaptop || o.Other != O.Other || o.Apps != O.Apps;
             db.Save(o); engine.Settings = o;
+            if (resample) engine.SampleSoon();
             if (recolor) Theme();
             Reload();
         }
@@ -181,11 +183,13 @@ namespace WattTray
             Hit(14, H - 155, 152, 44, FlipTheme);
             Line(23, H - 95, 157, H - 95, line);
             bool error = engine.Error != "", active = engine.Fans.Active, paused = engine.Fans.GamePaused;
-            var status = error ? orange : paused ? blue : teal;
+            bool failed = engine.Fans.RestoreFailed;
+            var status = error || failed ? orange : paused ? blue : teal;
             Dot(31, H - 63, 8, Alpha(status, 28)); Dot(31, H - 63, 4, status);
-            T(error ? "采集重试中" : active ? "调速中 · 2 秒" : paused ? "游戏交还主板" : "采集中 · 5 秒", 46, H - 76, 125, 14, status, true);
+            T(failed ? "交还主板失败" : error ? "采集重试中" : active ? "调速中 · 2 秒" : paused ? "游戏交还主板" : "采集中 · 5 秒", 46, H - 76, 125, 14, status, true);
             T("更新于 " + S.At.LocalDateTime.ToString("HH:mm:ss"), 23, H - 50, 148, 13, muted);
-            if (error) Hit(14, H - 92, 150, 87, null, engine.Error);
+            if (failed) Hit(14, H - 92, 150, 87, () => Navigate(3), engine.Fans.Message);
+            else if (error) Hit(14, H - 92, 150, 87, null, engine.Error);
         }
         protected override void OnPaint(PaintEventArgs e)
         {

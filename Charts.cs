@@ -104,7 +104,8 @@ namespace WattTray
             {
                 int end = Math.Min(raw.Length, idx + step);
                 int j = idx + 1;
-                while (j < end && (raw[j].At - raw[j - 1].At).TotalSeconds <= 15) j++;
+                while (j < end && (raw[j].At - raw[j - 1].At).TotalSeconds <= 15 &&
+                    Math.Sign(raw[j].Input) == Math.Sign(raw[idx].Input)) j++;
                 if (j - idx == 1) list.Add(raw[idx]);
                 else
                 {
@@ -136,11 +137,12 @@ namespace WattTray
             var end = (now - latest).TotalSeconds >= 0 && (now - latest).TotalSeconds <= 15 ? latest : now;
             var raw = wave.Where(s => (end - s.At).TotalSeconds <= limit && s.At <= end).ToArray();
             double Value(Sample s, int i) => i == 0 ? Watts(s) : i == 1 ? s.Cpu : s.Gpu;
+            bool Valid(double watts, int i) => watts > 0 || (i == 0 && O.Wall && watts == 0);
             double sum = 0; int validCount = 0;
             foreach (var s in raw)
             {
                 double w = Watts(s);
-                if (w > 0) { sum += w; validCount++; if (w > peakWatts) peakWatts = w; }
+                if (Valid(w, 0)) { sum += w; validCount++; if (w > peakWatts) peakWatts = w; }
             }
             if (validCount > 0) meanWatts = sum / validCount;
             var data = CompactWave(raw, Math.Max(180, r.Width / 4));
@@ -171,12 +173,12 @@ namespace WattTray
                 foreach (var s in data)
                 {
                     double value = Value(s, i);
-                    if (value <= 0 || (prev != null && (s.At - prev.At).TotalSeconds > gapLimit))
+                    if (!Valid(value, i) || (prev != null && (s.At - prev.At).TotalSeconds > gapLimit))
                     {
                         Stroke(FilterPoints(points), colors[i], r.Y, r.Bottom, i == 0 ? 2.4f : 2f, i == 0 ? 48 : 0, false);
                         points.Clear();
                     }
-                    if (value > 0) points.Add(new PointF(AtX(s), AtY(value)));
+                    if (Valid(value, i)) points.Add(new PointF(AtX(s), AtY(value)));
                     prev = s;
                 }
                 Stroke(FilterPoints(points), colors[i], r.Y, r.Bottom, i == 0 ? 2.5f : 2f, i == 0 ? 48 : 0, true);
@@ -197,7 +199,7 @@ namespace WattTray
             Line(px, r.Y, px, r.Bottom, muted, 1, true);
             for (int i = 0; i < 3; i++)
             {
-                if (!series[i] || Value(hover, i) <= 0) continue;
+                if (!series[i] || !Valid(Value(hover, i), i)) continue;
                 float py = AtY(Value(hover, i));
                 Dot(px, py, 5.5f, panel); Dot(px, py, 3.8f, colors[i]);
             }
@@ -211,7 +213,7 @@ namespace WattTray
                 int y = ty + 29 + i * 26;
                 Dot(tx + 17, y + 13, 4, i == 0 ? C(0x4BE6BD) : i == 1 ? C(0x85ACFF) : orange);
                 T(names[i], tx + 27, y, 48, 13, Color.White);
-                T(Power(Value(hover, i)), tx + 68, y, 88, 14, Color.White, true, 2, 26, true);
+                T(i == 0 && O.Wall && hover.Input == 0 ? "0.0 W" : Power(Value(hover, i)), tx + 68, y, 88, 14, Color.White, true, 2, 26, true);
             }
         }
 

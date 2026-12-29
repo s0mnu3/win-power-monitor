@@ -88,6 +88,10 @@ namespace WattTray
             fanKey = "/lpc/it8613e/0/1"; S.Conflict = false; Render("docs/fans");
             fanKey = "gpu/0"; Render("docs/gpu-fan");
             Navigate(4); Render("obj/settings");
+            showCalibration = true; Render("obj/calibration"); showCalibration = false;
+            S.Line = PowerLineStatus.Offline; S.BatteryPercent = 72; S.BatteryRate = -24.5;
+            Navigate(0); Render("obj/battery");
+            S.Line = PowerLineStatus.Online; S.BatteryPercent = -1; S.BatteryRate = 0;
             scale = .86f; Navigate(0); Render("obj/small"); scale = 1.25f; W = 1320; H = 850; Render("obj/large");
         }
     }
