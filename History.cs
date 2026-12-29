@@ -67,7 +67,7 @@ namespace WattTray
     {
         public double Rate = .60, Rated = 850, Other = 25, Sleep = 2.5, GpuBase = 15, CpuBase = 25;
         public bool Wall = true, Auto, Dark;
-        public bool Apps = true, Use115 = false;
+        public bool Apps = true, Use115 = false, AutoApplyFans = true;
         public int Grade = 4, GameMode = 2, GameGpuPct = 35, DeviceMode = 0, Language = 0;
         public double GameGpuWatts = 75;
         readonly bool autoLaptop;
@@ -187,11 +187,11 @@ namespace WattTray
             db.Exec("PRAGMA journal_mode=WAL");
             db.Exec("PRAGMA synchronous=NORMAL");
             db.Exec("PRAGMA cache_size=-512");
-            db.Exec("CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY,lo INTEGER,mid INTEGER,hi INTEGER,fixed INTEGER,manual INTEGER,t1 INTEGER DEFAULT 50,t2 INTEGER DEFAULT 66,t3 INTEGER DEFAULT 80,t4 INTEGER DEFAULT 90,top INTEGER DEFAULT 100,lim INTEGER DEFAULT 90)");
+            db.Exec("CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY,lo INTEGER,mid INTEGER,hi INTEGER,fixed INTEGER,manual INTEGER,t1 INTEGER DEFAULT 50,t2 INTEGER DEFAULT 66,t3 INTEGER DEFAULT 80,t4 INTEGER DEFAULT 90,top INTEGER DEFAULT 100,lim INTEGER DEFAULT 90,enabled INTEGER DEFAULT 0)");
             var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             db.Each("PRAGMA table_info(profiles)", r => cols.Add(r.Text(1)));
             void Ensure(string col, int def) { if (!cols.Contains(col)) db.Exec($"ALTER TABLE profiles ADD COLUMN {col} INTEGER DEFAULT {def}"); }
-            Ensure("t1", 50); Ensure("t2", 66); Ensure("t3", 80); Ensure("t4", 90); Ensure("top", 100); Ensure("lim", 90);
+            Ensure("t1", 50); Ensure("t2", 66); Ensure("t3", 80); Ensure("t4", 90); Ensure("top", 100); Ensure("lim", 90); Ensure("enabled", 0);
             db.Exec("CREATE TABLE IF NOT EXISTS names(id TEXT PRIMARY KEY,name TEXT)");
             db.Exec("CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY, value REAL)");
             db.Exec("CREATE TABLE IF NOT EXISTS samples(ts INTEGER PRIMARY KEY,cpu REAL,gpu REAL,other REAL,ct REAL,gt REAL,input REAL)");
@@ -357,6 +357,50 @@ namespace WattTray
             if (clean.Length > 20) clean = clean.Substring(0, 20).Trim();
             if (clean.Length == 0) db.Exec("DELETE FROM names WHERE id=?", id);
             else db.Exec("INSERT OR REPLACE INTO names VALUES(?,?)", id, clean);
+        }
+        public void SaveFanProfile(string board, string key, FanPlan plan, bool enabled)
+        {
+            if (string.IsNullOrWhiteSpace(key) || plan == null || !plan.Valid) return;
+            db.Exec("INSERT OR REPLACE INTO profiles(id,lo,mid,hi,fixed,manual,t1,t2,t3,t4,top,lim,enabled) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                board + "|" + key, plan.Low, plan.Mid, plan.High, plan.Fixed, plan.Manual ? 1 : 0,
+                plan.T1, plan.T2, plan.T3, plan.T4, plan.Top, plan.Limit, enabled ? 1 : 0);
+        }
+        public Dictionary<string, FanPlan> EnabledFanPlans(string board)
+        {
+            var result = new Dictionary<string, FanPlan>();
+            string prefix = board + "|";
+            db.Each("SELECT id,lo,mid,hi,fixed,manual,t1,t2,t3,t4,top,lim FROM profiles WHERE enabled=1", r =>
+            {
+                string id = r.Text(0);
+                if (string.IsNullOrEmpty(id) || !id.StartsWith(prefix, StringComparison.Ordinal)) return;
+                string key = id.Substring(prefix.Length);
+                var p = new FanPlan
+                {
+                    Low = (int)r[1], Mid = (int)r[2], High = (int)r[3], Fixed = (int)r[4], Manual = r[5] != 0,
+                    T1 = (int)r[6], T2 = (int)r[7], T3 = (int)r[8], T4 = (int)r[9], Top = (int)r[10], Limit = (int)r[11]
+                };
+                if (p.Top < p.High || p.Top > 100) p.Top = Math.Max(p.High, 100);
+                if (p.Limit < 65 || p.Limit > FanPlan.EmergencyTemp) p.Limit = 90;
+                if (!(p.T1 >= FanPlan.MinTemp && p.T1 <= p.T2 - 2 && p.T2 <= p.T3 - 2 && p.T3 <= p.T4 - 2 && p.T4 <= FanPlan.MaxTemp))
+                {
+                    p.T1 = 50; p.T2 = 66; p.T3 = 80; p.T4 = 90;
+                }
+                if (p.Valid) result[key] = p;
+            });
+            return result;
+        }
+        public bool HasEnabledFans(string board) => EnabledFanPlans(board).Count > 0;
+        public void ClearEnabledFans(string board)
+        {
+            string prefix = board + "|";
+            var ids = new List<string>();
+            db.Each("SELECT id FROM profiles WHERE enabled=1", r =>
+            {
+                string id = r.Text(0);
+                if (!string.IsNullOrEmpty(id) && id.StartsWith(prefix, StringComparison.Ordinal)) ids.Add(id);
+            });
+            if (ids.Count == 0) return;
+            Transaction(() => { foreach (var id in ids) db.Exec("UPDATE profiles SET enabled=0 WHERE id=?", id); });
         }
         public Dictionary<string, Share> Ranking(DateTime from, DateTime until)
         {

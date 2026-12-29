@@ -34,8 +34,15 @@ $shortcut.WorkingDirectory = $target
 $shortcut.IconLocation = "$exe,0"
 $shortcut.Save()
 if($AutoStart) {
-    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
-    try { $key.SetValue('WattTray','"'+$exe+'" --tray') } finally { $key.Dispose() }
+    $hasTask = $false
+    try {
+        $p = Start-Process -FilePath 'schtasks.exe' -ArgumentList '/Query','/TN','WattTray' -WindowStyle Hidden -PassThru -Wait -ErrorAction SilentlyContinue
+        if ($p -and $p.ExitCode -eq 0) { $hasTask = $true }
+    } catch { }
+    if (-not $hasTask) {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+        try { $key.SetValue('WattTray','"'+$exe+'" --tray') } finally { $key.Dispose() }
+    }
 }
 if(-not $NoLaunch){ Start-Process -FilePath $exe -WorkingDirectory $target -ArgumentList '--tray' -WindowStyle Hidden }
 Write-Output "Installed $exe"

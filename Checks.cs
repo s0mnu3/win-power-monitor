@@ -277,6 +277,12 @@ namespace WattTray
                     Assert(FanHub.IsHighGpuOrGame(true, 5, 40, 35, 75) && FanHub.IsHighGpuOrGame(false, 40, 50, 35, 75) && FanHub.IsHighGpuOrGame(false, 10, 85, 35, 75), "fullscreen 3D or high GPU load triggers handback");
                     Assert(!FanHub.IsCalmGpu(false, 25, 50, 35, 75) && !FanHub.IsCalmGpu(false, 10, 65, 35, 75), "game resume hysteresis prevents loading screen flapping");
                     Assert(new Options().GameMode == 2, "default game fan policy is auto-resume");
+                    Assert(new Options().AutoApplyFans, "default auto-apply fan profile on boot/launch is enabled");
+                    var autoPlan = new FanPlan { T1 = 52, Low = 20, T2 = 66, Mid = 45, T3 = 80, High = 72, T4 = 90, Top = 100 };
+                    store.SaveFanProfile("TestBoard", "/lpc/it8613e/0/1", autoPlan, true);
+                    Assert(store.HasEnabledFans("TestBoard") && store.EnabledFanPlans("TestBoard")["/lpc/it8613e/0/1"].Low == 20, "enabled fan profile persisted for auto-apply");
+                    store.ClearEnabledFans("TestBoard");
+                    Assert(!store.HasEnabledFans("TestBoard"), "explicit handback clears auto-apply flag");
                     Assert(!FanHub.IsCalmGpu(false, -1, 0, 35, 75) && !FanHub.IsCalmGpu(false, 5, 0, 35, 75) &&
                         !FanHub.IsCalmGpu(false, -1, 19, 35, 75), "missing GPU readings cannot start cooldown");
                     Assert(FanHub.TestRestoreFailure(), "failed handback cancels all pending fan writes and preserves the error");

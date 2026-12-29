@@ -94,6 +94,7 @@ namespace WattTray
         public volatile bool Active;
         public volatile bool GamePaused;
         public volatile bool Scanning;
+        public bool HasScanned { get { lock (gate) return requested; } }
         public const int ResumeCooldownSeconds = 30;
         public static bool IsHighGpuOrGame(bool fullscreenGame, int gpuUtil, double gpuWatts, int pctLimit, double wattsLimit) =>
             fullscreenGame || (gpuUtil >= 0 && gpuUtil >= pctLimit) || (gpuWatts > 0 && gpuWatts >= wattsLimit);
@@ -391,6 +392,55 @@ namespace WattTray
                     return true;
                 }
                 catch (Exception ex) { Restore(L.F("应用失败。{0}", ex.Message), alert: true); return false; }
+            }
+        }
+        public int AutoApply(Dictionary<string, FanPlan> plans, Sample sample)
+        {
+            lock (gate)
+            {
+                if (plans == null || plans.Count == 0 || RestoreFailed || GamePaused || !Host.Admin || sample.Conflict ||
+                    CpuTemp <= 0 || Host.Ticks - lastTick > 7 || pc == null || !sample.GpuFeedbackOk) return 0;
+                try
+                {
+                    if (System.Diagnostics.Process.GetProcessesByName("FanControl").Length != 0 ||
+                        System.Diagnostics.Process.GetProcessesByName("SpeedFan").Length != 0) return 0;
+                    int applied = 0;
+                    foreach (var kv in plans)
+                    {
+                        if (restoring.Contains(kv.Key) || !kv.Value.Valid) continue;
+                        if (!channels.TryGetValue(kv.Key, out var c) || !c.Ready) continue;
+                        if (c.Plan == null && c.FirmwareAuto) c.WasAuto = true;
+                        c.Plan = kv.Value;
+                        downSince.Remove(kv.Key);
+                        Write(c, kv.Value.Target(Math.Max(CpuTemp, sample.GpuTemp)));
+                        applied++;
+                    }
+                    if (applied > 0)
+                    {
+                        highSince = 0; calmSince = 0;
+                        Active = true;
+                        if (watchdog == null) watchdog = new System.Threading.Timer(CheckTimeout, null, 2000, 2000);
+                        EventLog.Note($"启动自动恢复 {applied} 路风扇方案");
+                        SetNote(L.F("已自动应用 {0} 路已保存的风扇方案。", applied));
+                    }
+                    return applied;
+                }
+                catch (Exception ex) { Restore(L.F("应用失败。{0}", ex.Message), alert: true); return 0; }
+            }
+        }
+        public bool EnterGamePaused(Dictionary<string, FanPlan> plans, string reason)
+        {
+            lock (gate)
+            {
+                if (plans == null || plans.Count == 0 || RestoreFailed || !Host.Admin || pc == null) return false;
+                pausedPlans.Clear();
+                foreach (var kv in plans)
+                    if (kv.Value.Valid && channels.TryGetValue(kv.Key, out var c) && c.Ready) pausedPlans[kv.Key] = kv.Value;
+                if (pausedPlans.Count == 0) return false;
+                GamePaused = true; calmSince = 0; highSince = 0;
+                EventLog.Note(reason + "，暂保持主板控制（退出后自动应用方案）");
+                SetNote(L.F("{0}，已请求交还主板（低载 {1} 秒后恢复）。", reason, ResumeCooldownSeconds), handback: true);
+                return true;
             }
         }
         public void Restore(string message = null, bool keepPaused = false, bool alert = false, bool handback = false)

@@ -215,11 +215,7 @@ namespace WattTray
         {
             try
             {
-                using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-                {
-                    if (enabled) key.SetValue("WattTray", "\"" + Application.ExecutablePath + "\" --tray");
-                    else key.DeleteValue("WattTray", false);
-                }
+                Startup.Set(enabled, Application.ExecutablePath, O.AutoApplyFans && db.HasEnabledFans(Host.Board));
                 var o = O.Copy(); o.Auto = enabled; Save(o);
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, L.T("无法设置登录启动")); }
@@ -378,8 +374,8 @@ namespace WattTray
             else
             {
                 engine.SampleSoon();
-                db.db.Exec("INSERT OR REPLACE INTO profiles(id,lo,mid,hi,fixed,manual,t1,t2,t3,t4,top,lim) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    Host.Board + "|" + c.Key, plan.Low, plan.Mid, plan.High, plan.Fixed, plan.Manual, plan.T1, plan.T2, plan.T3, plan.T4, plan.Top, plan.Limit);
+                db.SaveFanProfile(Host.Board, c.Key, plan, true);
+                if (O.Auto && O.AutoApplyFans && Host.Admin) Startup.Set(true, Application.ExecutablePath, true);
             }
             Reload();
         }
@@ -532,7 +528,7 @@ namespace WattTray
             bool blocked = S.Conflict || !driver || engine.Fans.RestoreFailed || engine.Fans.GamePaused;
             string boardTitle = Host.DisplayBoard + (S.GpuName != "GPU" ? "  ·  " + S.GpuName.Replace("NVIDIA GeForce ", "GeForce ") : "");
             T(boardTitle, X + 123, 28, Content - 455, 14, muted);
-            Button(L.T(engine.Fans.RestoreFailed ? "重试交还主板" : "全部交还主板"), RightEdge - 310, 22, 137, (engine.Fans.Active || engine.Fans.GamePaused || engine.Fans.RestoreFailed) ? new Action(() => { engine.Fans.Restore(); Reload(); }) : null);
+            Button(L.T(engine.Fans.RestoreFailed ? "重试交还主板" : "全部交还主板"), RightEdge - 310, 22, 137, (engine.Fans.Active || engine.Fans.GamePaused || engine.Fans.RestoreFailed) ? new Action(() => { engine.Fans.Restore(); db.ClearEnabledFans(Host.Board); Reload(); }) : null);
             Action scan = null;
             if (!blocked && !engine.Fans.Active && !engine.Fans.Scanning) scan = Host.Admin ? new Action(engine.Scan) : Elevate;
             Button(L.T(Host.Admin ? "重新检测主板" : "管理员检测主板"), RightEdge - 162, 22, 162, scan, true);
@@ -685,7 +681,17 @@ namespace WattTray
             T(L.F("支持 30–{0} °C 与 0%–100% 设定（{1} °C 极限满速保护），请勿将水泵设为停转。", FanPlan.MaxTemp, FanPlan.EmergencyTemp), x + 20, bottom + 78, w - 37, 13, muted);
             string hint = L.T(channel == null ? "预览不会写入硬件。" : !channel.Ready ? "需要有效转速和可调主板通道。" : S.CpuTemp <= 0 ? "未读到 CPU 温度，暂不可调速。" : channel.FirmwareAuto ? "自动模式下 PWM 不可见，接管后核对。" : "确认应用后生效。");
             if (channel != null && !S.GpuFeedbackOk) hint = L.T("缺少独显功耗或温度读数，保持主板控制。");
-            T(hint, x + 20, bottom + 110, w - 40, 14, teal, true);
+            int toggleW = 166, toggleX = x + w - 20 - toggleW, toggleY = bottom + 106;
+            T(hint, x + 20, bottom + 110, toggleX - x - 28, 14, teal, true);
+            if (Over(toggleX, toggleY, toggleW, 30)) Box(toggleX, toggleY, toggleW, 30, soft, 8);
+            T(L.T("启动自动应用"), toggleX + 6, toggleY, toggleW - 56, 13, ink, false, 2, 30);
+            Box(toggleX + toggleW - 44, toggleY + 4, 38, 22, O.AutoApplyFans ? teal : muted, 11);
+            Dot(toggleX + toggleW - (O.AutoApplyFans ? 16 : 33), toggleY + 15, 8, Color.White);
+            Hit(toggleX, toggleY, toggleW, 30, () =>
+            {
+                var o = O.Copy(); o.AutoApplyFans = !o.AutoApplyFans; Save(o);
+                if (o.Auto && Host.Admin) Startup.Set(true, Application.ExecutablePath, o.AutoApplyFans && db.HasEnabledFans(Host.Board));
+            }, L.T("开机或打开软件时自动应用上次接管的风扇方案（开启登录后静默启动可免 UAC 弹窗）"));
             bool ready = channel?.Ready == true && S.CpuTemp > 0 && !blocked && Host.Admin && S.GpuFeedbackOk;
             Button(L.T("应用到所选主板通道"), x + 20, BottomEdge - 69, w - 40, ready ? new Action(() => ApplyPlan(channel)) : null, true, 46);
         }

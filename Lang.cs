@@ -548,6 +548,12 @@ namespace WattTray
             ["转速、温度或 PWM 回读异常，已请求交还主板。"] = ("RPM, temp or PWM readback mismatch; handed back.", "RPM・温度・PWM異常のためマザー制御へ戻しました。", "RPM·온도·PWM 이상으로 보드에 반환했습니다."),
             ["硬件访问失败，已请求交还主板。{0}"] = ("Hardware access failed; handed back. {0}", "ハードウェア読取失敗のため制御を戻しました。{0}", "하드웨어 접근 실패로 보드에 반환됨. {0}"),
             ["已发送调速指令，持续校验转速和 PWM。"] = ("Control active; verifying RPM and PWM.", "制御適用中。RPMとPWMを継続確認しています。", "제어 적용됨. RPM 및 PWM을 계속 확인 중입니다."),
+            ["已自动应用 {0} 路已保存的风扇方案。"] = ("Auto-applied {0} saved fan channel(s).", "保存済みの {0} 系統のファン設定を自動適用しました。", "저장된 {0}개 팬 채널 설정을 자동 적용했습니다."),
+            ["启动自动应用"] = ("Auto-apply", "起動時自動適用", "시작 시 자동 적용"),
+            ["开机或打开软件时自动应用上次接管的风扇方案（开启登录后静默启动可免 UAC 弹窗）"] =
+                ("Auto-restore your last applied fan profile on boot, launch, or wake (enable silent auto-start for zero-UAC boot).",
+                 "起動・復帰時に前回のファン制御を自動復元（ログイン時起動を有効にするとUACなしで自動適用）。",
+                 "부팅·실행·절전 복귀 시 마지막 팬 제어를 자동 복구합니다 (로그인 자동 시작 시 UAC 없음)."),
             ["应用失败。{0}"] = ("Apply failed. {0}", "適用失敗。{0}", "적용 실패. {0}"),
             ["已请求恢复主板自动控制。"] = ("Motherboard auto control requested.", "マザーボード自動制御への復帰を要求しました。", "메인보드 자동 제어 복원을 요청했습니다."),
             ["系统已唤醒，请重新选择通道。"] = ("System resumed from sleep; re-select channel.", "スリープ復帰。再度系統を選択してください。", "절전에서 복귀함. 채널을 다시 선택하세요."),

@@ -35,6 +35,7 @@ namespace WattTray
         public void Scan() { Fans.Scan(); wake.Set(); }
         public void SampleSoon() => wake.Set();
         volatile bool panelVisible;
+        volatile bool autoApplyPending = true;
         public void SetPanelVisible(bool visible)
         {
             if (visible == panelVisible) return;
@@ -43,9 +44,11 @@ namespace WattTray
         }
         internal static int IntervalSeconds(bool fanControl, bool panel, bool battery) =>
             fanControl ? 2 : panel ? 3 : battery ? 15 : 10;
-        public int Interval => IntervalSeconds(Fans.Active || Fans.GamePaused, panelVisible, Latest.Line == PowerLineStatus.Offline);
+        public int Interval => IntervalSeconds(Fans.Active || Fans.GamePaused || (autoApplyPending && Host.Admin && FanHub.Driver && Settings.AutoApplyFans), panelVisible, Latest.Line == PowerLineStatus.Offline);
         void Loop()
         {
+            double autoApplyWaitUntil = 0;
+            int autoApplyTries = 0;
             while (!stop)
             {
                 try
@@ -69,13 +72,48 @@ namespace WattTray
                                 now.Apps = processes.Read(meters, apps);
                                 now.Conflict = processes.Conflict;
                                 now.Load = processes.Busy;
-                                now.GameFull = (Fans.Active || Fans.GamePaused) && Host.FullscreenGame;
+                                now.GameFull = (Fans.Active || Fans.GamePaused || autoApplyPending) && Host.FullscreenGame;
                                 now.Engines = meters.GpuAvailable && now.Gpu > 0;
                                 Fans.SyncGpu(now.GpuName, now.GpuFans);
                                 bool resumed = previous != null && History.SleepBetween(previous, now) > 0;
-                                if (resumed && (Fans.Active || Fans.GamePaused)) Fans.Restore(L.T("系统已唤醒，请重新选择通道。"));
+                                if (resumed && (Fans.Active || Fans.GamePaused))
+                                {
+                                    Fans.Restore(L.T("系统已唤醒，请重新选择通道。"));
+                                    if (settings.AutoApplyFans)
+                                    {
+                                        autoApplyPending = true;
+                                        autoApplyTries = 0;
+                                        autoApplyWaitUntil = Host.Ticks + 4;
+                                    }
+                                }
+                                if (autoApplyPending && Host.Admin && FanHub.Driver && settings.AutoApplyFans && !now.Conflict && !Fans.Active && !Fans.GamePaused)
+                                {
+                                    var saved = db.EnabledFanPlans(Host.Board);
+                                    if (saved.Count == 0) autoApplyPending = false;
+                                    else if (!Fans.HasScanned) Fans.Scan();
+                                }
                                 Fans.Tick(now.Conflict, now.GpuTemp, now.HasDiscreteGpu, now.GameFull, now.GpuUtil, now.Gpu, settings.GameMode, settings.GameGpuPct, settings.GameGpuWatts);
                                 now.CpuTemp = Fans.CpuTemp;
+                                if (autoApplyPending && Host.Admin && FanHub.Driver && settings.AutoApplyFans && !now.Conflict && !Fans.Active && !Fans.GamePaused && Host.Ticks >= autoApplyWaitUntil)
+                                {
+                                    var saved = db.EnabledFanPlans(Host.Board);
+                                    if (saved.Count == 0) autoApplyPending = false;
+                                    else if (now.CpuTemp > 0 && now.GpuFeedbackOk)
+                                    {
+                                        if (settings.GameMode > 0 && FanHub.IsHighGpuOrGame(now.GameFull, now.GpuUtil, now.Gpu, settings.GameGpuPct, settings.GameGpuWatts))
+                                        {
+                                            if (settings.GameMode == 2)
+                                                Fans.EnterGamePaused(saved, L.T(now.GameFull ? "检测到全屏 3D 游戏" : "检测到显卡高负载"));
+                                            autoApplyPending = false;
+                                        }
+                                        else
+                                        {
+                                            int applied = Fans.AutoApply(saved, now);
+                                            if (applied > 0 || ++autoApplyTries >= 10) autoApplyPending = false;
+                                        }
+                                    }
+                                    else if (++autoApplyTries >= 15) autoApplyPending = false;
+                                }
                                 if (previous != null && !resumed && meters.Package > 0 && meters.Package < 2000)
                                 {
                                     now.Cpu = meters.Package;
@@ -215,6 +253,57 @@ namespace WattTray
         }
     }
 
+    static class Startup
+    {
+        const string TaskName = "WattTray";
+        static bool RunSchtasks(string args)
+        {
+            try
+            {
+                using (var p = Process.Start(new ProcessStartInfo("schtasks.exe", args)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                }))
+                {
+                    if (p == null) return false;
+                    p.WaitForExit(5000);
+                    return p.ExitCode == 0;
+                }
+            }
+            catch { return false; }
+        }
+        public static bool HasElevatedTask() => RunSchtasks($"/Query /TN \"{TaskName}\"");
+        public static bool IsEnabled(string exe)
+        {
+            bool runKey = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", "WattTray", null) is string command &&
+                          command.IndexOf(exe, StringComparison.OrdinalIgnoreCase) >= 0;
+            return runKey || HasElevatedTask();
+        }
+        public static void Set(bool enabled, string exe, bool preferElevated)
+        {
+            if (!enabled)
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                    key?.DeleteValue("WattTray", false);
+                RunSchtasks($"/Delete /TN \"{TaskName}\" /F");
+                return;
+            }
+            if (preferElevated && Host.Admin)
+            {
+                if (RunSchtasks($"/Create /F /TN \"{TaskName}\" /TR \"\\\"{exe}\\\" --tray\" /SC ONLOGON /RL HIGHEST"))
+                {
+                    using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                        key?.DeleteValue("WattTray", false);
+                    return;
+                }
+            }
+            using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                key?.SetValue("WattTray", "\"" + exe + "\" --tray");
+        }
+    }
+
     static class Program
     {
         [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr mode);
@@ -250,16 +339,49 @@ namespace WattTray
                 using (var stopEvent = CreateSharedEvent(@"Local\WattTray.Exit"))
                 {
                     bool owner;
-                    try { owner = mutex.WaitOne(args.Contains("--fans") ? 8000 : 0); }
+                    try { owner = mutex.WaitOne(args.Contains("--fans") || args.Contains("--no-elevate") ? 8000 : 0); }
                     catch (AbandonedMutexException) { owner = true; }
                     if (!owner) { show.Set(); return 0; }
+                    if (!Host.Admin && FanHub.Driver && !args.Contains("--tray") && !args.Contains("--no-elevate"))
+                    {
+                        bool needAuto = false;
+                        try
+                        {
+                            using (var store = new History(Path.Combine(Folder, "power.db")))
+                                needAuto = store.Load().AutoApplyFans && store.HasEnabledFans(Host.Board);
+                        }
+                        catch { }
+                        if (needAuto)
+                        {
+                            mutex.ReleaseMutex();
+                            try
+                            {
+                                Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--no-elevate") { UseShellExecute = true, Verb = "runas" });
+                                return 0;
+                            }
+                            catch (System.ComponentModel.Win32Exception ex)
+                            {
+                                if (ex.NativeErrorCode != 1223) throw;
+                                if (!mutex.WaitOne(2000)) { show.Set(); return 0; }
+                            }
+                        }
+                    }
                     try
                     {
                         EventLog.Enabled = true;
                         EventLog.Note("WattTray " + Application.ProductVersion + " 启动");
                         using (var e = new Engine(Path.Combine(Folder, "power.db")))
                         {
-                            e.Settings.Auto = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", "WattTray", null) is string command && command.IndexOf(Application.ExecutablePath, StringComparison.OrdinalIgnoreCase) >= 0;
+                            e.Settings.Auto = Startup.IsEnabled(Application.ExecutablePath);
+                            if (e.Settings.Auto && Host.Admin && e.Settings.AutoApplyFans && !Startup.HasElevatedTask())
+                            {
+                                try
+                                {
+                                    using (var store = new History(e.Path))
+                                        if (store.HasEnabledFans(Host.Board)) Startup.Set(true, Application.ExecutablePath, true);
+                                }
+                                catch { }
+                            }
                             EventLog.Note($"设备 {e.Settings.DeviceLabel}  电源 {e.Settings.Rated:0} W {e.Settings.SupplyTag} {e.Settings.Volts} V");
                             Application.ThreadException += (s, a) =>
                             {
