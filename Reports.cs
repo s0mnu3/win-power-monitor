@@ -16,7 +16,7 @@ namespace WattTray
                     var rows = db.Range(start, DateTime.DaysInMonth(start.Year, start.Month), true);
                     using (var file = new System.IO.StreamWriter(dialog.FileName, false, new System.Text.UTF8Encoding(true)))
                     {
-                        file.WriteLine("本地小时,CPU Wh,GPU Wh,其他估算 Wh,运行秒,休眠秒,休眠直流估算 Wh,整机估算 Wh,墙插估算 Wh,CPU 有效秒,GPU 有效秒");
+                        file.WriteLine("本地小时,CPU Wh,GPU Wh,其他估算 Wh,运行秒,休眠秒,休眠直流估算 Wh,整机估算 Wh,墙插估算 Wh,CPU 有效秒,GPU 有效秒,读数缺失");
                         for (int i = 0; i < rows.Length; i++)
                         {
                             var v = rows[i];
@@ -24,7 +24,7 @@ namespace WattTray
                             string N(double n) => n.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
                             file.WriteLine(string.Join(",", start.AddHours(i).ToString("yyyy-MM-dd HH:00"),
                                 v.CpuSec > 0 ? N(v.Cpu) : "", v.GpuSec > 0 ? N(v.Gpu) : "", N(v.Other), N(v.Active), N(v.Sleep), N(v.SleepWh),
-                                N(v.All), N(v.Ac), N(v.CpuSec), N(v.GpuSec)));
+                                N(v.All), N(v.Ac), N(v.CpuSec), N(v.GpuSec), v.Partial ? "部分读数" : ""));
                         }
                     }
                 }
@@ -57,7 +57,7 @@ namespace WattTray
             }
             Metric(0, "月累计", Energy(Wh(total)), true);
             Metric(1, "日均用电", Energy(Wh(total) / Math.Max(count, 1)));
-            Metric(2, "月度电费", Cost(total.Ac), true);
+            Metric(2, total.Partial ? "月电费（部分）" : "月度电费", Cost(total.Ac), true);
             Metric(3, "日均电费", Cost(total.Ac / Math.Max(count, 1)));
             int cell = (w - 32) / 7, startX = X + (w - cell * 7) / 2;
             int row = (BottomEdge - 281 - 45) / 6;
@@ -82,7 +82,7 @@ namespace WattTray
             var t = Total.Sum(hours);
             T(day.ToString("M 月 d 日") + "  ·  用电明细", x + 19, 100, side - 40, 17, ink, true);
             T(t.Has ? $"{Wh(t):0.00} Wh" : "暂无记录", x + 16, 140, side - 37, 30, teal, true, 0, 46, t.Has);
-            T(t.Has ? $"{Wh(t) / 1000:0.0000} 度     ·     当日电费 {Cost(t.Ac)}" : "选择日历中有用电数据的日期", x + 19, 191, side - 38, 14, muted);
+            T(t.Has ? $"{Wh(t) / 1000:0.0000} 度   ·   当日电费 {Cost(t.Ac)}{(t.Partial ? "（部分读数）" : "")}" : "选择日历中有用电数据的日期", x + 19, 191, side - 38, 14, muted);
             Line(x + 20, 236, x + side - 20, 236, line);
             void Item(int i, string label, string data, Color c)
             {
@@ -91,7 +91,7 @@ namespace WattTray
                 T(data, x + 102, y, side - 122, 14, ink, true, 2);
             }
             Item(0, "CPU", t.CpuSec > 0 ? Energy(t.Cpu) : "—", blue);
-            Item(1, "GPU", t.GpuSec > 0 ? Energy(t.Gpu) : S.IntegratedOnly ? "已计入 CPU" : "—", orange);
+            Item(1, "GPU", t.GpuSec > 0 ? Energy(t.Gpu) : S.IntegratedOnly ? "核显不另计" : "—", orange);
             Item(2, "运行", t.Active > 0 ? Energy(ActiveWh(t)) + "   /   " + Power(Avg(t)) : "—", accent);
             Item(3, "休眠", t.Sleep > 0 ? Energy(SleepWh(t)) + "   /   " + Power(SleepAvg(t)) : "—", purple);
             T(t.Has ? "运行 " + Duration(t.Active) + "    ·    休眠 " + Duration(t.Sleep) : "", x + 19, 416, side - 38, 13, muted);
@@ -170,7 +170,8 @@ namespace WattTray
             if (ranking.Length == 0) Empty(!O.Apps ? "软件统计已关闭，可在设置中开启" : search.TextLength > 0 ? "没有匹配的进程" : "等待软件能耗数据…", X, BodyY + 190, w);
             Line(X + 18, footer + 1, RightEdge - 18, footer + 1, line);
             string appNote = S.IntegratedOnly
-                ? $"共 {ranking.Length} 项   ·   核显功耗已计入 CPU 封装，不重复分摊"
+                ? $"共 {ranking.Length} 项   ·   核显以 CPU 封装读数为准，不单独分摊"
+                : S.Hybrid ? $"共 {ranking.Length} 项   ·   GPU 列仅分摊独立显卡功耗，核显不另计"
                 : $"共 {ranking.Length} 项   ·   按同名进程合并，依据 CPU 时间与 GPU 引擎活动估算";
             T(appNote, X + 17, footer + 13, w - 200, 13, muted);
             T($"{skip / PageLength + 1} / {Math.Max(1, (ranking.Length + PageLength - 1) / PageLength)}", RightEdge - 188, footer + 13, 80, 13, muted, false, 2);

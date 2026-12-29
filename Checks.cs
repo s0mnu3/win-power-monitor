@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
+using System.Runtime.InteropServices;
 
 namespace WattTray
 {
@@ -30,6 +31,91 @@ namespace WattTray
 
     static class Checks
     {
+        sealed class TestGpu : IGpuReader
+        {
+            public int Reads, Closes;
+            public void Read(Sample s) { Reads++; s.SetGpu(40, 52, 50, "test"); }
+            public void Dispose() { Closes++; }
+        }
+
+        static void CheckAdapters(History store, Options settings, GraphicsAdapter[] discrete)
+        {
+            const ulong fourGiB = 4UL << 30;
+            Assert(Host.IsIntegratedAdapter(0x1002, "AMD Radeon(TM) Graphics", fourGiB) &&
+                Host.IsIntegratedAdapter(0x1002, "AMD Radeon 780M Graphics", fourGiB) &&
+                !Host.IsIntegratedAdapter(0x1002, "AMD Radeon RX 7800 XT", fourGiB), "large UMA allocations do not turn an APU into a discrete card");
+            Assert(!Host.IsIntegratedAdapter(0x8086, "Intel(R) Arc(TM) B580 Graphics", fourGiB) &&
+                Host.IsIntegratedAdapter(0x8086, "Intel(R) Arc(TM) 140V GPU", fourGiB), "Arc discrete versus integrated fallback");
+            Assert(Engine.IntervalSeconds(false, false, false) == 10 && Engine.IntervalSeconds(false, false, true) == 15 &&
+                Engine.IntervalSeconds(false, true, true) == 3 && Engine.IntervalSeconds(true, true, true) == 2 &&
+                Engine.IntervalSeconds(true, false, false) == 2, "fan, panel, background and battery sampling priorities");
+            Assert(Dashboard.SampleWeight(15.1) == 15.1 && Dashboard.SampleWeight(30) == 0, "battery jitter accepted and long chart gaps excluded");
+            Assert(Marshal.SizeOf<Arc.InitArgs>() == 36 && Marshal.SizeOf<Arc.Counter>() == 24 &&
+                Marshal.SizeOf<Arc.DeviceProperties>() == 320 && Marshal.OffsetOf<Arc.Counter>("Value").ToInt32() == 8, "IGCL Windows x64 layouts");
+            var before = new Arc.Counter { Size = 24, Value = 20000000, Timestamp = 1000000 };
+            var after = new Arc.Counter { Size = 24, Value = 620000000, Timestamp = 16000000 };
+            Assert(after.Delta(before) == 40 && double.IsNaN(before.Delta(after)) && double.IsNaN(after.Delta(default)), "IGCL delta in watts, counter reset and warmup");
+            Assert(Radeon.DeviceMatches("0x73BF", 0x73bf) && Radeon.DeviceMatches("73bf", 0x73bf) &&
+                !Radeon.DeviceMatches("164e", 0x73bf), "ADLX PCI device selection");
+            using (var meters = new Meters(false))
+            {
+                meters.AddCpuMeter("RAPL_Package0_PKG", 24000);
+                meters.AddCpuMeter("RAPL_Package0_CORE", 12000);
+                meters.AddCpuMeter("RAPL_Package0_GT", 6000);
+                meters.AddCpuMeter("RAPL_Package0_DRAM", 1000);
+                Assert(meters.Package == 24 && meters.Cores == 12, "RAPL package and component domains are not added together");
+                meters.AddCpuMeter("RAPL_Package1_PKG#1", 30000);
+                Assert(meters.Package == 54, "RAPL numbered instances and multiple CPU sockets");
+            }
+            foreach (var d in discrete)
+            {
+                foreach (bool onboardFirst in new[] { true, false })
+                {
+                    var onboard = new GraphicsAdapter("Integrated", d.Vendor == 0x10DE ? 0x8086U : d.Vendor, 9, 0xAAAA);
+                    var inventory = new GraphicsInventory();
+                    inventory.Add(onboardFirst ? onboard : d, onboardFirst);
+                    inventory.Add(onboardFirst ? d : onboard, !onboardFirst);
+                    var s = new Sample { Cpu = 24, Other = 25 };
+                    var test = new TestGpu();
+                    using (var monitor = new GpuMonitor(inventory, () => false, device => device == d ? test : throw new Exception("wrong GPU")))
+                        monitor.Read(s);
+                    string id = inventory.Selected.EngineId;
+                    Assert(s.Hybrid && s.Complete && !s.IntegratedOnly && s.GpuName == d.Name && s.Watts == 89 &&
+                        Meters.MatchesGpuLuid("pid_1_" + d.EngineId + "_phys_0", id) &&
+                        !Meters.MatchesGpuLuid("pid_2_" + onboard.EngineId + "_phys_0", id),
+                        $"desktop {d.Name} with iGPU first={onboardFirst}: one discrete reading and matching engine only");
+                }
+            }
+            var cards = new GraphicsInventory(); cards.Add(discrete[0], false);
+            var multiple = new GraphicsInventory();
+            multiple.Add(discrete[1], false); multiple.Add(discrete[0], false);
+            var first = new Sample { Cpu = 12, Gpu = 55, GpuTemp = 46 };
+            first.IdentifyGpu(multiple);
+            Assert(first.MultiDiscrete && !first.Complete && !first.GpuFeedbackOk, "one discrete reading cannot represent two discrete cards");
+            var reader = new TestGpu();
+            bool asleep = true;
+            using (var monitor = new GpuMonitor(cards, () => asleep, _ => reader))
+            {
+                var sleep = new Sample { Cpu = 10 };
+                monitor.Read(sleep);
+                Assert(sleep.GpuSleeping && reader.Reads == 0 && !sleep.GpuFeedbackOk, "D3 skips driver queries without authorizing fan control");
+                asleep = false;
+                var awake = new Sample { Cpu = 10 }; monitor.Read(awake);
+                asleep = true; monitor.Read(new Sample());
+                Assert(awake.Gpu == 40 && reader.Reads == 1 && reader.Closes == 1, "resume and release the driver on return to D3");
+            }
+            var now = new DateTimeOffset(DateTime.Today.AddDays(-4).AddHours(10));
+            var b = new Sample { At = now.AddSeconds(15), Cpu = 10, Time = 16, Awake = 16 };
+            using (var monitor = new GpuMonitor(cards, () => false, _ => throw new DllNotFoundException()))
+                monitor.Read(b);
+            Assert(b.HasDiscreteGpu && !b.Complete && !b.GpuFeedbackOk, "missing driver preserves hardware identity and blocks fan writes");
+            store.Record(new Sample { At = now, Time = 1, Awake = 1 }, b, settings);
+            var total = store.Range(now.LocalDateTime, 1)[0];
+            Assert(total.Partial && total.Active == 15 && Math.Abs(total.Cpu - 150.0 / 3600) < 1e-9, "partial GPU coverage and 15 second energy integration");
+            var invalid = new Sample { HasDiscreteGpu = true };
+            invalid.SetGpu(double.NaN, 255, -1, "test");
+            Assert(!invalid.GpuFeedbackOk && invalid.Gpu == 0 && invalid.GpuTemp == 0 && invalid.GpuUtil < 0, "invalid readings cannot masquerade as valid sensors");
+        }
         static void Assert(bool ok, string message)
         {
             if (!ok) throw new Exception(message);
@@ -131,15 +217,25 @@ namespace WattTray
                     Assert(Host.IsIntegratedAdapter(0x8086, "Intel(R) Iris(R) Xe Graphics", 128UL * 1024 * 1024) && Host.IsIntegratedAdapter(0x1002, "AMD Radeon(TM) Graphics", 512UL * 1024 * 1024) && !Host.IsIntegratedAdapter(0x10DE, "NVIDIA GeForce RTX 2060", 6UL * 1024 * 1024 * 1024) && !Host.IsIntegratedAdapter(0x1002, "AMD Radeon RX 7800 XT", 16UL * 1024 * 1024 * 1024), "integrated vs discrete GPU detection");
                     var igpuSample = new Sample { Cpu = 18.5, Gpu = 0, Other = 8, IntegratedOnly = true, HasDiscreteGpu = false };
                     Assert(igpuSample.Complete && Math.Abs(igpuSample.Watts - 26.5) < 1e-9, "iGPU-only sample complete without double counting");
-                    igpuSample.IdentifyGpu("Intel Graphics", "", true, "GPU");
+                    var integrated = new GraphicsAdapter("Intel Graphics", 0x8086, 1, 0xAAAA);
+                    var nv = new GraphicsAdapter("NVIDIA", 0x10DE, 2, 0xD5FB);
+                    var amd = new GraphicsAdapter("Radeon RX", 0x1002, 3, 0xD5FB);
+                    var intel = new GraphicsAdapter("Intel Arc", 0x8086, 4, 0xD5FB);
+                    CheckAdapters(store, o, new[] { nv, amd, intel });
+                    var cards = new GraphicsInventory();
+                    cards.Add(integrated, true); cards.Add(nv, false);
+                    igpuSample.IdentifyGpu(cards);
                     Assert(!igpuSample.Complete && igpuSample.HasDiscreteGpu && !igpuSample.IntegratedOnly && !igpuSample.GpuFeedbackOk, "offline NVIDIA on hybrid system is not iGPU-only");
-                    igpuSample.IdentifyGpu("", "", true, "GPU");
+                    cards = new GraphicsInventory(); cards.Add(nv, false);
+                    igpuSample.IdentifyGpu(cards);
                     Assert(!igpuSample.Complete && !igpuSample.IntegratedOnly && !igpuSample.GpuFeedbackOk, "NVIDIA power outage on desktop");
-                    igpuSample.IdentifyGpu("Intel Graphics", "Radeon RX", false, "GPU");
+                    cards = new GraphicsInventory(); cards.Add(integrated, true); cards.Add(amd, false);
+                    igpuSample.IdentifyGpu(cards);
                     Assert(!igpuSample.Complete && !igpuSample.IntegratedOnly && !igpuSample.GpuFeedbackOk, "unmetered discrete GPU is not integrated");
-                    igpuSample.IdentifyGpu("Intel Graphics", "", false, "GPU");
+                    cards = new GraphicsInventory(); cards.Add(integrated, true);
+                    igpuSample.IdentifyGpu(cards);
                     Assert(igpuSample.Complete && igpuSample.GpuFeedbackOk && igpuSample.IntegratedOnly, "integrated GPU does not require discrete telemetry");
-                    igpuSample.IdentifyGpu("", "", false, "GPU");
+                    igpuSample.IdentifyGpu(new GraphicsInventory());
                     Assert(!igpuSample.Complete && !igpuSample.IntegratedOnly, "unknown hardware is not identified as integrated");
                     Assert(!Meters.MatchesGpuLuid("pid_1234_phys_0", "luid_0x00000000_0x0000D5FB"), "reject unattributed GPU engines");
                     Assert(Meters.MatchesGpuLuid("pid_1234_luid_0x00000000_0x0000D5FB_phys_0_eng_0_engtype_3D", "luid_0x00000000_0x0000D5FB") && !Meters.MatchesGpuLuid("pid_1234_luid_0x00000000_0x0000AAAA_phys_0_eng_0_engtype_3D", "luid_0x00000000_0x0000D5FB"), "hybrid GPU engine LUID filtering");
@@ -210,6 +306,7 @@ namespace WattTray
                 using (var timer = new System.Windows.Forms.Timer { Interval = 1000 })
                 {
                     int step = 0;
+                    bool foreground = false, background = false;
                     var p = Process.GetCurrentProcess();
                     var start = p.TotalProcessorTime;
                     var clock = Stopwatch.StartNew();
@@ -221,6 +318,7 @@ namespace WattTray
                         {
                             p.Refresh();
                             Console.WriteLine($"Tray CPU {(p.TotalProcessorTime - start).TotalSeconds / clock.Elapsed.TotalSeconds / Environment.ProcessorCount:P3}   Private {p.PrivateMemorySize64 / 1048576.0:F1} MiB   Working set {p.WorkingSet64 / 1048576.0:F1} MiB");
+                            background = engine.Interval == (engine.Latest.Line == PowerLineStatus.Offline ? 15 : 10);
                             show.Set();
                         }
                         if (step >= 25)
@@ -229,7 +327,9 @@ namespace WattTray
                             if (win != null)
                             {
                                 Console.WriteLine("Tray window opened");
+                                foreground = engine.Interval == 3;
                                 win.Close();
+                                Console.WriteLine($"foreground={foreground} background={background} afterClose={engine.Interval}s");
                             }
                             tray.ExitThread();
                         }
@@ -240,7 +340,7 @@ namespace WattTray
                     {
                         var stats = store.Range(DateTime.Today, 1)[0];
                         Console.WriteLine($"CPU {stats.Cpu:F4} Wh   GPU {stats.Gpu:F4} Wh   apps {store.Ranking(DateTime.Today, DateTime.Today.AddDays(1)).Count}");
-                        return stats.Has && engine.Error == "" ? 0 : 1;
+                        return stats.Has && engine.Error == "" && foreground && background && engine.Interval >= 10 ? 0 : 1;
                     }
                 }
             }
@@ -263,9 +363,9 @@ namespace WattTray
                         engine.Updated += () =>
                         {
                             var s = engine.Latest;
-                            Console.WriteLine($"{s.At:HH:mm:ss}  CPU {s.Cpu:F2} W ({s.CpuSource})  {s.GpuName} {s.Gpu:F2} W {s.GpuTemp} C   apps {s.Apps.Count} GPU engines {s.Engines}  conflict {s.Conflict} {engine.Error}");
+                            Console.WriteLine($"{s.At:HH:mm:ss}  CPU {s.Cpu:F2} W ({s.CpuSource})  {s.GpuName} {s.Gpu:F2} W {s.GpuTemp} C ({s.GpuSource}) iGPU={Host.IntegratedGpu}  apps {s.Apps.Count} GPU engines {s.Engines}  interval={engine.Interval}s  conflict {s.Conflict} {engine.Error}");
                             if (++count == 2) { start = process.TotalProcessorTime; clock.Restart(); }
-                            if (count >= 6 || engine.Error != "") done.Set();
+                            if (count >= 4 || engine.Error != "") done.Set();
                         };
                         engine.Start();
                         if (!done.WaitOne(40000) || engine.Error != "") return 1;

@@ -65,6 +65,15 @@ namespace WattTray
             Click(RightEdge - 140, BodyY + 245 + (H - BaseHeight) / 3 + 16 + 28);
             S.IntegratedOnly = false; S.GpuName = "GPU";
             check(!O.IsLaptop && O.DeviceMode == 1, "settings page switches back to desktop mode");
+            S.Hybrid = S.HasDiscreteGpu = true;
+            S.GpuName = "AMD Radeon RX 7800 XT";
+            S.SetGpu(45, 50, 13, "ADLX");
+            Navigate(0); Render();
+            check(S.Complete && S.GpuFeedbackOk, "desktop with enabled iGPU and discrete card renders both roles");
+            S.Cpu = 0; S.CpuSource = "系统未提供 CPU 封装功耗";
+            Render();
+            check(!S.Complete, "missing package power does not display a whole-system value");
+            S.Hybrid = S.HasDiscreteGpu = false; S.Gpu = 0; S.GpuName = "GPU";
             FlipTheme(); Navigate(3); Render();
             dragPoint = GrabPoint(handles[0]); MoveHandle(new Point(editor.X, editor.Bottom)); dragPoint = -1;
             check(draft.Low == 0 && draft.T1 == FanPlan.MinTemp && draft.Valid, "2D drag reaches 30C and 0 percent fan stop");

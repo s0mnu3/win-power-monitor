@@ -92,6 +92,12 @@ namespace WattTray
             S.Line = PowerLineStatus.Offline; S.BatteryPercent = 72; S.BatteryRate = -24.5;
             Navigate(0); Render("obj/battery");
             S.Line = PowerLineStatus.Online; S.BatteryPercent = -1; S.BatteryRate = 0;
+            engine.SetPanelVisible(true);
+            O.SetDeviceMode(1);
+            S.Other = O.Other;
+            S.Hybrid = S.HasDiscreteGpu = true;
+            S.GpuSource = "NVML";
+            Navigate(0); Render("obj/hybrid");
             scale = .86f; Navigate(0); Render("obj/small"); scale = 1.25f; W = 1320; H = 850; Render("obj/large");
         }
     }

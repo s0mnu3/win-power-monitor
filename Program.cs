@@ -34,6 +34,16 @@ namespace WattTray
         }
         public void Scan() { Fans.Scan(); wake.Set(); }
         public void SampleSoon() => wake.Set();
+        volatile bool panelVisible;
+        public void SetPanelVisible(bool visible)
+        {
+            if (visible == panelVisible) return;
+            panelVisible = visible;
+            if (visible && thread != null) SampleSoon();
+        }
+        internal static int IntervalSeconds(bool fanControl, bool panel, bool battery) =>
+            fanControl ? 2 : panel ? 3 : battery ? 15 : 10;
+        public int Interval => IntervalSeconds(Fans.Active || Fans.GamePaused, panelVisible, Latest.Line == PowerLineStatus.Offline);
         void Loop()
         {
             while (!stop)
@@ -41,12 +51,12 @@ namespace WattTray
                 try
                 {
                     using (var db = new History(Path))
-                    using (var gpu = new Nvidia())
+                    using (var gpu = new GpuMonitor(Host.Graphics))
                     using (var processes = new Processes())
                     {
                         var apps = Settings.Apps;
-                        // Only NVIDIA power can be attributed to individual GPU engines.
-                        using (var meters = new Meters(apps && !string.IsNullOrEmpty(Host.NvidiaLuid), Host.NvidiaLuid))
+                        var luid = Host.Graphics.Selected?.EngineId;
+                        using (var meters = new Meters(apps && luid != null && Host.Graphics.DiscreteCount == 1, luid))
                         {
                             Sample previous = null;
                             while (!stop && apps == Settings.Apps)
@@ -55,17 +65,12 @@ namespace WattTray
                                 var now = new Sample { Other = settings.Other };
                                 if (settings.IsLaptop) Host.ReadSupply(now);
                                 meters.Read();
-                                gpu.Read();
+                                gpu.Read(now);
                                 now.Apps = processes.Read(meters, apps);
                                 now.Conflict = processes.Conflict;
                                 now.Load = processes.Busy;
-                                now.IdentifyGpu(Host.IntegratedGpu, Host.OtherDiscreteGpu, gpu.Detected || !string.IsNullOrEmpty(Host.NvidiaLuid), gpu.Name);
-                                now.Gpu = gpu.Online ? gpu.Power : 0;
-                                now.GpuTemp = gpu.Online ? gpu.Temp : 0;
-                                now.GpuUtil = gpu.Online ? gpu.Util : -1;
                                 now.GameFull = (Fans.Active || Fans.GamePaused) && Host.FullscreenGame;
-                                now.GpuFans = gpu.Fans;
-                                now.Engines = meters.GpuAvailable && gpu.Online;
+                                now.Engines = meters.GpuAvailable && now.Gpu > 0;
                                 Fans.SyncGpu(now.GpuName, now.GpuFans);
                                 bool resumed = previous != null && History.SleepBetween(previous, now) > 0;
                                 if (resumed && (Fans.Active || Fans.GamePaused)) Fans.Restore("系统已唤醒，请重新选择通道。");
@@ -80,7 +85,7 @@ namespace WattTray
                                 {
                                     now.Cpu = Fans.CpuPower; now.CpuSource = "LHM";
                                 }
-                                else now.CpuSource = previous == null || resumed ? "等待采样" : "未读到功耗";
+                                else now.CpuSource = previous == null || resumed ? "等待采样" : "系统未提供 CPU 封装功耗";
                                 double core = meters.Cores > 0 && meters.Cores <= now.Cpu ? meters.Cores : Math.Max(0, now.Cpu - settings.CpuBase);
                                 double gpuAlloc = now.HasDiscreteGpu ? Math.Max(0, now.Gpu - settings.GpuBase) : 0;
                                 Processes.Allocate(now.Apps, core, gpuAlloc);
@@ -89,7 +94,7 @@ namespace WattTray
                                 Error = "";
                                 Latest = now;
                                 Updated?.Invoke();
-                                int ms = previous == null ? 1000 : (Fans.Active || Fans.GamePaused) ? 2000 : 5000;
+                                int ms = previous == null ? 1000 : Interval * 1000;
                                 previous = now;
                                 if (stop) break;
                                 wake.WaitOne(Math.Max(100, ms - (int)((Host.Ticks - now.Time) * 1000)));
@@ -162,18 +167,20 @@ namespace WattTray
             if (window == null || window.IsDisposed)
             {
                 window = new Dashboard(engine, icon, ExitThread);
-                window.FormClosed += (s, e) => { window = null; BufferedGraphicsManager.Current.Invalidate(); };
+                window.Resize += (s, e) => engine.SetPanelVisible(((Form)s).WindowState != FormWindowState.Minimized);
+                window.FormClosed += (s, e) => { engine.SetPanelVisible(false); window = null; BufferedGraphicsManager.Current.Invalidate(); };
             }
             if (page >= 0) window.Navigate(page);
             window.Show(); window.WindowState = FormWindowState.Normal; window.Activate();
+            engine.SetPanelVisible(true);
         }
         void Refresh()
         {
             var s = engine.Latest;
             string F(double v) => v > 0 ? v.ToString("0.0") + " W" : "—";
-            string gpuLine = s.IntegratedOnly ? "核显计入CPU" : $"GPU  {F(s.Gpu)}";
+            string gpuLine = s.IntegratedOnly ? "核显不另计" : s.GpuSleeping ? "独显休眠" : $"GPU  {F(s.Gpu)}";
             notify.Text = engine.Fans.RestoreFailed ? "WattTray · 交还主板失败，请立即检查散热" :
-                engine.Error.Length > 0 ? "WattTray · 采集异常，正在重试" : $"CPU  {F(s.Cpu)}    {gpuLine}\n{(engine.Fans.Active ? "调速中" : engine.Fans.GamePaused ? "游戏交还主板" : "整机估算")}  {F(s.Cpu + s.Gpu > 0 ? s.Watts : 0)}";
+                engine.Error.Length > 0 ? "WattTray · 采集异常，正在重试" : $"CPU  {F(s.Cpu)}    {gpuLine}\n{(engine.Fans.Active ? "调速中" : engine.Fans.GamePaused ? "游戏交还主板" : s.Complete ? "整机估算" : "读数不全")}  {F(s.Complete ? s.Watts : 0)}";
             if (window != null && !window.IsDisposed) window.Reload();
             string note = engine.Fans.Message;
             if (note != lastNote)

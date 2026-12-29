@@ -186,7 +186,7 @@ namespace WattTray
             bool failed = engine.Fans.RestoreFailed;
             var status = error || failed ? orange : paused ? blue : teal;
             Dot(31, H - 63, 8, Alpha(status, 28)); Dot(31, H - 63, 4, status);
-            T(failed ? "交还主板失败" : error ? "采集重试中" : active ? "调速中 · 2 秒" : paused ? "游戏交还主板" : "采集中 · 5 秒", 46, H - 76, 125, 14, status, true);
+            T(failed ? "交还主板失败" : error ? "采集重试中" : active ? "调速中 · 2 秒" : paused ? "游戏交还主板" : $"采集中 · {engine.Interval} 秒", 46, H - 76, 125, 14, status, true);
             T("更新于 " + S.At.LocalDateTime.ToString("HH:mm:ss"), 23, H - 50, 148, 13, muted);
             if (failed) Hit(14, H - 92, 150, 87, () => Navigate(3), engine.Fans.Message);
             else if (error) Hit(14, H - 92, 150, 87, null, engine.Error);

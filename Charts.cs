@@ -104,7 +104,7 @@ namespace WattTray
             {
                 int end = Math.Min(raw.Length, idx + step);
                 int j = idx + 1;
-                while (j < end && (raw[j].At - raw[j - 1].At).TotalSeconds <= 15 &&
+                while (j < end && (raw[j].At - raw[j - 1].At).TotalSeconds <= History.MaxInterval &&
                     Math.Sign(raw[j].Input) == Math.Sign(raw[idx].Input)) j++;
                 if (j - idx == 1) list.Add(raw[idx]);
                 else
@@ -128,23 +128,28 @@ namespace WattTray
             res.Add(pts[pts.Count - 1]);
             return res;
         }
+        internal static double SampleWeight(double delta) => delta > 0 && delta <= History.MaxInterval ? delta : 0;
         void Wave(Rectangle r, out double meanWatts, out double peakWatts)
         {
             meanWatts = peakWatts = 0;
             int limit = Windows[timeIndex];
             var now = DateTimeOffset.Now;
             var latest = wave.Count > 0 ? wave[wave.Count - 1].At : now;
-            var end = (now - latest).TotalSeconds >= 0 && (now - latest).TotalSeconds <= 15 ? latest : now;
+            var end = (now - latest).TotalSeconds >= 0 && (now - latest).TotalSeconds <= History.MaxInterval ? latest : now;
             var raw = wave.Where(s => (end - s.At).TotalSeconds <= limit && s.At <= end).ToArray();
             double Value(Sample s, int i) => i == 0 ? Watts(s) : i == 1 ? s.Cpu : s.Gpu;
             bool Valid(double watts, int i) => watts > 0 || (i == 0 && O.Wall && watts == 0);
-            double sum = 0; int validCount = 0;
-            foreach (var s in raw)
+            double sum = 0, duration = 0;
+            for (int i = 0; i < raw.Length; i++)
             {
-                double w = Watts(s);
-                if (Valid(w, 0)) { sum += w; validCount++; if (w > peakWatts) peakWatts = w; }
+                double w = Watts(raw[i]);
+                if (!Valid(w, 0)) continue;
+                double secondsHere = i == 0 ? 0 : SampleWeight((raw[i].At - raw[i - 1].At).TotalSeconds);
+                sum += w * secondsHere;
+                duration += secondsHere;
+                peakWatts = Math.Max(peakWatts, w);
             }
-            if (validCount > 0) meanWatts = sum / validCount;
+            meanWatts = duration > 0 ? sum / duration : peakWatts;
             var data = CompactWave(raw, Math.Max(180, r.Width / 4));
             double high = 0;
             for (int i = 0; i < 3; i++) if (series[i]) foreach (var s in data) high = Math.Max(high, Value(s, i));
@@ -169,7 +174,7 @@ namespace WattTray
                 if (!series[i]) continue;
                 var points = new List<PointF>();
                 Sample prev = null;
-                double gapLimit = raw.Length > data.Length ? Math.Max(20, seconds / data.Length * 3.2) : 15;
+                double gapLimit = raw.Length > data.Length ? Math.Max(History.MaxInterval, seconds / data.Length * 3.2) : History.MaxInterval;
                 foreach (var s in data)
                 {
                     double value = Value(s, i);

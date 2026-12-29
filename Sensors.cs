@@ -14,14 +14,13 @@ namespace WattTray
         public static readonly int ChassisType = ReadChassisType();
         public static readonly bool DetectedLaptop = ClassifyLaptop(ChassisType, HasBattery);
         public static string DetectedDeviceName => DetectedLaptop ? "笔记本" : "台式机";
-        public static readonly string IntegratedGpu;
-        public static readonly string OtherDiscreteGpu;
-        public static readonly string NvidiaLuid;
+        public static readonly GraphicsInventory Graphics = new GraphicsInventory();
+        public static string IntegratedGpu => Graphics.Integrated;
         public static bool HasIntegratedGpu => !string.IsNullOrEmpty(IntegratedGpu);
 
         static Host()
         {
-            InspectGpus(out IntegratedGpu, out OtherDiscreteGpu, out NvidiaLuid);
+            InspectGpus();
         }
 
         static string Read(string path, string name) =>
@@ -154,9 +153,35 @@ namespace WattTray
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         delegate int GetDesc1Fn(IntPtr adapter, out DxgiAdapterDesc1 desc);
 
-        static unsafe void InspectGpus(out string igpu, out string otherDgpu, out string nvLuid)
+        [DllImport("dxcore.dll")]
+        static extern int DXCoreCreateAdapterFactory(ref Guid riid, out IntPtr factory);
+        delegate int GetByLuid(IntPtr factory, ref ulong luid, ref Guid iid, out IntPtr adapter);
+        delegate int GetProperty(IntPtr adapter, int key, UIntPtr length, out byte result);
+        static bool? IntegratedFlag(ulong luid)
         {
-            igpu = ""; otherDgpu = ""; nvLuid = "";
+            // DXCore IsIntegrated is independent of the display connection and reserved VRAM.
+            IntPtr factory = IntPtr.Zero, adapter = IntPtr.Zero;
+            try
+            {
+                var fid = new Guid("78ee5945-c36e-4b13-a669-005dd11c0f06");
+                var aid = new Guid("f0db4c7f-fe5a-42a2-bd62-f2a6cf6fc83e");
+                if (DXCoreCreateAdapterFactory(ref fid, out factory) == 0 &&
+                    NativeSlot.Get<GetByLuid>(factory, 4)(factory, ref luid, ref aid, out adapter) == 0 &&
+                    NativeSlot.Get<GetProperty>(adapter, 6)(adapter, 12, (UIntPtr)1, out byte flag) == 0)
+                    return flag != 0;
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+            finally
+            {
+                if (adapter != IntPtr.Zero) Marshal.Release(adapter);
+                if (factory != IntPtr.Zero) Marshal.Release(factory);
+            }
+            return null;
+        }
+
+        static unsafe void InspectGpus()
+        {
             IntPtr factory = IntPtr.Zero;
             try
             {
@@ -175,20 +200,10 @@ namespace WattTray
                         if ((desc.Flags & 2) != 0 || desc.VendorId == 0x1414) continue; // Software / Microsoft Basic
                         string name = (desc.Description ?? "").Trim();
                         if (name.Length == 0) continue;
-                        string luid = $"luid_0x{(uint)desc.LuidHigh:X8}_0x{desc.LuidLow:X8}";
-                        ulong vram = desc.DedicatedVideoMemory.ToUInt64();
-                        if (desc.VendorId == 0x10DE)
-                        {
-                            if (nvLuid.Length == 0) nvLuid = luid;
-                        }
-                        else if (IsIntegratedAdapter(desc.VendorId, name, vram))
-                        {
-                            if (igpu.Length == 0) igpu = name;
-                        }
-                        else
-                        {
-                            if (otherDgpu.Length == 0) otherDgpu = name;
-                        }
+                        ulong luid = ((ulong)(uint)desc.LuidHigh << 32) | desc.LuidLow;
+                        bool? integrated = IntegratedFlag(luid);
+                        Graphics.Add(new GraphicsAdapter(name, desc.VendorId, desc.DeviceId, luid),
+                            integrated ?? IsIntegratedAdapter(desc.VendorId, name, desc.DedicatedVideoMemory.ToUInt64()));
                     }
                     finally { Marshal.Release(adapter); }
                 }
@@ -203,18 +218,21 @@ namespace WattTray
             const ulong twoGiB = 2UL * 1024 * 1024 * 1024;
             if (vendorId == 0x8086)
             {
-                bool arcDiscrete = (name.IndexOf("Arc A", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                    name.IndexOf("Arc B", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                    name.IndexOf("Arc Pro", StringComparison.OrdinalIgnoreCase) >= 0) &&
-                                   dedicatedVramBytes >= twoGiB;
-                return !arcDiscrete;
+                string clean = name.Replace("(TM)", "").Replace("(tm)", "");
+                return clean.IndexOf("Arc A", StringComparison.OrdinalIgnoreCase) < 0 &&
+                       clean.IndexOf("Arc B", StringComparison.OrdinalIgnoreCase) < 0 &&
+                       clean.IndexOf("Arc Pro", StringComparison.OrdinalIgnoreCase) < 0 &&
+                       clean.IndexOf("Iris Xe MAX", StringComparison.OrdinalIgnoreCase) < 0;
             }
             if (vendorId == 0x1002)
             {
                 bool discreteName = name.IndexOf("RX ", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                     name.IndexOf("PRO W", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                     name.IndexOf("Radeon VII", StringComparison.OrdinalIgnoreCase) >= 0;
-                return !discreteName && dedicatedVramBytes < twoGiB;
+                if (discreteName) return false;
+                return dedicatedVramBytes < twoGiB ||
+                    System.Text.RegularExpressions.Regex.IsMatch(name, @"Radeon(?:\(TM\))?\s+(?:Graphics|[6789]\d\dM\b|Vega\b)",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             }
             return dedicatedVramBytes < 512UL * 1024 * 1024;
         }
@@ -301,12 +319,19 @@ namespace WattTray
                 else
                 {
                     string name = new string(key);
-                    if (!name.StartsWith("RAPL_Package", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (name.EndsWith("_PKG", StringComparison.OrdinalIgnoreCase)) Package += value / 1000;
-                    if (name.EndsWith("_CORE", StringComparison.OrdinalIgnoreCase)) Cores += value / 1000;
+                    AddCpuMeter(name, value);
                 }
             }
             return true;
+        }
+        internal void AddCpuMeter(string name, double milliwatts)
+        {
+            if (!name.StartsWith("RAPL_Package", StringComparison.OrdinalIgnoreCase)) return;
+            // A core, graphics or DRAM domain is not a second package.
+            int suffix = name.LastIndexOf('#');
+            if (suffix > 0 && uint.TryParse(name.Substring(suffix + 1), out _)) name = name.Substring(0, suffix);
+            if (name.EndsWith("_PKG", StringComparison.OrdinalIgnoreCase)) Package += milliwatts / 1000;
+            if (name.EndsWith("_CORE", StringComparison.OrdinalIgnoreCase)) Cores += milliwatts / 1000;
         }
         public void Dispose() { if (query != IntPtr.Zero) PdhCloseQuery(query); Marshal.FreeHGlobal(buffer); }
     }
@@ -316,7 +341,7 @@ namespace WattTray
         public int Index, Rpm, Percent;
     }
 
-    sealed class Nvidia : IDisposable
+    sealed class Nvidia : IGpuReader
     {
         [StructLayout(LayoutKind.Sequential)]
         struct FanSpeedInfo { public uint Version, Fan, Speed; }
@@ -328,7 +353,6 @@ namespace WattTray
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetPowerUsage(IntPtr dev, out uint mw);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetTemperature(IntPtr dev, uint sensor, out uint t);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetUtilizationRates(IntPtr dev, out Utilization util);
-        [DllImport("nvml.dll")] static extern int nvmlDeviceGetName(IntPtr dev, System.Text.StringBuilder sb, int size);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetNumFans(IntPtr dev, out uint count);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetFanSpeed(IntPtr dev, out uint speed);
         [DllImport("nvml.dll")] static extern int nvmlDeviceGetFanSpeed_v2(IntPtr dev, uint fan, out uint speed);
@@ -336,12 +360,20 @@ namespace WattTray
         bool init, canCount = true, canSpeedV2 = true, canSpeed = true, canRpm = true, canUtil = true;
         IntPtr device;
         double retry;
-        public string Name = "GPU";
         public double Power, Temp;
         public int Util = -1;
-        public bool Online, Detected;
+        public bool Online;
         public GpuFan[] Fans = Array.Empty<GpuFan>();
-        public void Read()
+        public void Read(Sample sample)
+        {
+            ReadDevice();
+            if (Online)
+            {
+                sample.SetGpu(Power, Temp, Util, "NVML");
+                sample.GpuFans = Fans;
+            }
+        }
+        void ReadDevice()
         {
             Power = Temp = 0; Util = -1; Online = false; Fans = Array.Empty<GpuFan>();
             if (device == IntPtr.Zero && Host.Ticks < retry) return;
@@ -349,12 +381,9 @@ namespace WattTray
             {
                 if (device == IntPtr.Zero)
                 {
-                    retry = Host.Ticks + (string.IsNullOrEmpty(Host.NvidiaLuid) ? 300 : 60);
+                    retry = Host.Ticks + 60;
                     if (!init) init = nvmlInit_v2() == 0;
                     if (!init || nvmlDeviceGetHandleByIndex_v2(0, out device) != 0) return;
-                    Detected = true;
-                    var text = new System.Text.StringBuilder(128);
-                    if (nvmlDeviceGetName(device, text, text.Capacity) == 0) Name = text.ToString();
                 }
                 if (nvmlDeviceGetTemperature(device, 0, out uint t) == 0) Temp = t;
                 if (nvmlDeviceGetPowerUsage(device, out uint mw) == 0) { Power = mw / 1000.0; Online = true; }

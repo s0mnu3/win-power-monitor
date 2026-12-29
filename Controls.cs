@@ -254,7 +254,7 @@ namespace WattTray
             {
                 Value(2, "其他负载", O.IsLaptop ? "含屏幕背光、主板、内存、硬盘与网卡" : "含主板、内存、硬盘与风扇", "W", O.Other, 0, 1000, 1, (o, v) => o.Other = v);
                 Value(3, "休眠功耗", "外接电源时的休眠墙插功耗", "W", O.Sleep, 0, 200, 1, (o, v) => o.Sleep = v);
-                Value(4, "GPU 空闲基线", S.IntegratedOnly ? "核显已计入 CPU 封装，不重复分摊" : "仅分摊超出基线的独立显卡功耗", "W", O.GpuBase, 0, 300, 1, (o, v) => o.GpuBase = v);
+                Value(4, "GPU 空闲基线", S.IntegratedOnly ? "核显不单独分摊" : "仅分摊超出基线的独立显卡功耗", "W", O.GpuBase, 0, 300, 1, (o, v) => o.GpuBase = v);
                 Value(5, "CPU 空闲基线", "仅在缺少核心功耗时用于分摊", "W", O.CpuBase, 0, 300, 1, (o, v) => o.CpuBase = v);
             }
             else
@@ -298,7 +298,7 @@ namespace WattTray
                 if (switched) EventLog.Note($"切换设备类型 {o.DeviceLabel}，已应用推荐参数");
             });
             string gpuInfo = S.IntegratedOnly
-                ? $"{S.GpuName}（核显 · 计入 CPU）"
+                ? $"{S.GpuName}（核显 · 不另计）"
                 : Host.HasIntegratedGpu && S.HasDiscreteGpu
                     ? $"{S.GpuName}  +  {Host.IntegratedGpu}（核显）"
                     : S.GpuName;

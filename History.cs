@@ -120,18 +120,27 @@ namespace WattTray
         public DateTimeOffset At = DateTimeOffset.Now;
         public double Time = Host.Ticks, Awake = Host.Awake;
         public double Cpu, Gpu, CpuTemp, GpuTemp, Load, Other;
-        public string CpuSource = "等待采样", GpuName = "GPU";
-        public bool Engines, Conflict, GameFull, HasDiscreteGpu, IntegratedOnly;
+        public string CpuSource = "等待采样", GpuName = "GPU", GpuSource = "暂无显卡功耗读数";
+        public bool Engines, Conflict, GameFull, HasDiscreteGpu, IntegratedOnly, Hybrid, MultiDiscrete, GpuSleeping;
         public int GpuUtil = -1;
         public double Watts => Cpu + Gpu + Other;
-        public bool Complete => Cpu > 0 && (Gpu > 0 || IntegratedOnly);
-        public bool GpuFeedbackOk => !HasDiscreteGpu || (GpuTemp > 0 && Gpu > 0);
-        public void IdentifyGpu(string integrated, string other, bool nvidia, string name)
+        public bool Complete => Cpu > 0 && !MultiDiscrete && (Gpu > 0 || IntegratedOnly || GpuSleeping);
+        public bool GpuFeedbackOk => !MultiDiscrete && (IntegratedOnly || (GpuTemp > 0 && Gpu > 0));
+        public void IdentifyGpu(GraphicsInventory inventory)
         {
-            HasDiscreteGpu = nvidia || !string.IsNullOrEmpty(other);
-            IntegratedOnly = !HasDiscreteGpu && !string.IsNullOrEmpty(integrated);
-            GpuName = nvidia ? (name == "GPU" ? "NVIDIA GPU" : name)
-                : HasDiscreteGpu ? other : IntegratedOnly ? integrated : "GPU";
+            HasDiscreteGpu = inventory.Selected != null;
+            MultiDiscrete = inventory.DiscreteCount > 1;
+            Hybrid = HasDiscreteGpu && inventory.Integrated.Length > 0;
+            IntegratedOnly = !HasDiscreteGpu && inventory.Integrated.Length > 0;
+            GpuName = inventory.Selected?.Name ?? (IntegratedOnly ? inventory.Integrated : "GPU");
+        }
+        internal static bool ValidPower(double value) => value > 0 && value < 2000;
+        public void SetGpu(double watts, double temp, double util, string source)
+        {
+            Gpu = ValidPower(watts) ? watts : 0;
+            GpuTemp = temp > 0 && temp < 150 ? temp : 0;
+            GpuUtil = util >= 0 && util <= 100 ? (int)Math.Round(util) : -1;
+            GpuSource = Gpu > 0 ? source : source + " · 功耗不可用";
         }
         public PowerLineStatus Line = PowerLineStatus.Online;
         public bool PluggedIn => Line == PowerLineStatus.Online;
@@ -148,6 +157,8 @@ namespace WattTray
         public double Cpu, Gpu, Other, Active, Sleep, SleepWh, Peak, CpuSec, GpuSec;
         public double AcRun, AcSleep, AcPeak;
         public double Ac => AcRun + AcSleep;
+        public bool Partial => CpuSec + .01 < Active || MissingGpu;
+        public bool MissingGpu;
         public double Running => Cpu + Gpu + Other;
         public double All => Running + SleepWh;
         public double Average => Active > 0 ? Running * 3600 / Active : 0;
@@ -156,6 +167,7 @@ namespace WattTray
         public void Add(Total v)
         {
             AcRun += v.AcRun; AcSleep += v.AcSleep; AcPeak = Math.Max(AcPeak, v.AcPeak);
+            MissingGpu |= v.MissingGpu;
             Cpu += v.Cpu; Gpu += v.Gpu; Other += v.Other; Active += v.Active; Sleep += v.Sleep;
             SleepWh += v.SleepWh; Peak = Math.Max(Peak, v.Peak); CpuSec += v.CpuSec; GpuSec += v.GpuSec;
         }
@@ -167,6 +179,7 @@ namespace WattTray
 
     sealed class History : IDisposable
     {
+        public const int MaxInterval = 20;
         internal readonly Db db;
         public History(string path)
         {
@@ -185,6 +198,7 @@ namespace WattTray
             db.Exec("CREATE TABLE IF NOT EXISTS hours(h INTEGER PRIMARY KEY,cpu REAL,gpu REAL,other REAL,active REAL,sleep REAL,sleepwh REAL,peak REAL,cs REAL,gs REAL,acRun REAL,acSleep REAL,acPeak REAL)");
             db.Exec("CREATE TABLE IF NOT EXISTS apps(h INTEGER,name TEXT COLLATE NOCASE,cpu REAL,gpu REAL,PRIMARY KEY(h,name)) WITHOUT ROWID");
             db.Exec("CREATE TABLE IF NOT EXISTS sleeps(ts INTEGER PRIMARY KEY,seconds REAL,wh REAL)");
+            db.Exec("CREATE TABLE IF NOT EXISTS incomplete_gpu(h INTEGER PRIMARY KEY)");
         }
         public Options Load(bool? detectedLaptop = null)
         {
@@ -250,7 +264,7 @@ namespace WattTray
                     db.Exec("INSERT OR REPLACE INTO sleeps VALUES(?,?,?)", stamp, sleep, sleep * sleepInput / 3600);
                     Split(b.At.AddSeconds(-seconds), sleep, (h, s) => WriteHour(h, 0, s, b, o, sleepInput));
                 }
-                if (active <= 0 || active > 20 || (b.Cpu == 0 && b.Gpu == 0)) return;
+                if (active <= 0 || active > MaxInterval || (b.Cpu == 0 && b.Gpu == 0)) return;
                 double input = b.WallWatts(o);
                 // Preserve a real zero on battery and a gap for unknown supply.
                 db.Exec("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?,NULLIF(?,-1))", stamp, b.Cpu, b.Gpu, b.Other, b.CpuTemp, b.GpuTemp,
@@ -273,6 +287,8 @@ namespace WattTray
         void WriteHour(long h, double active, double sleep, Sample b, Options o, double wallWatts)
         {
             double k = active / 3600;
+            if (active > 0 && (b.MultiDiscrete || (b.HasDiscreteGpu && !b.GpuSleeping && b.Gpu <= 0)))
+                db.Exec("INSERT OR IGNORE INTO incomplete_gpu VALUES(?)", h);
             db.Exec(@"INSERT INTO hours VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(h) DO UPDATE SET
                 cpu=cpu+excluded.cpu,gpu=gpu+excluded.gpu,other=other+excluded.other,active=active+excluded.active,
                 sleep=sleep+excluded.sleep,sleepwh=sleepwh+excluded.sleepwh,peak=max(peak,excluded.peak),
@@ -290,7 +306,7 @@ namespace WattTray
         {
             start = start.Date;
             var result = Empty(days * (hourly ? 24 : 1));
-            db.Each("SELECT * FROM hours WHERE h>=? AND h<?", r =>
+            db.Each("SELECT *,EXISTS(SELECT 1 FROM incomplete_gpu i WHERE i.h=hours.h) FROM hours WHERE h>=? AND h<?", r =>
             {
                 long h = (long)r[0];
                 var d = new DateTime((int)(h / 1000000), (int)(h / 10000 % 100), (int)(h / 100 % 100));
@@ -308,7 +324,8 @@ namespace WattTray
                     GpuSec = r[9],
                     AcRun = r[10],
                     AcSleep = r[11],
-                    AcPeak = r[12]
+                    AcPeak = r[12],
+                    MissingGpu = r[13] != 0
                 });
             }, Key(start), Key(start.AddDays(days)));
             return result;
