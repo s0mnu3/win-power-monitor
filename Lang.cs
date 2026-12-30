@@ -59,6 +59,13 @@ namespace WattTray
             }
         }
 
+        public static string FormatCost(double wh, double rate)
+        {
+            double cost = wh * rate / 1000.0;
+            string sym = Currency;
+            return cost > 0 && cost < .001 ? $"< {sym} 0.001" : $"{sym} {cost:0.000}";
+        }
+
         public static string DatePickerFormat
         {
             get
@@ -559,7 +566,8 @@ namespace WattTray
             ["系统已唤醒，请重新选择通道。"] = ("System resumed from sleep; re-select channel.", "スリープ復帰。再度系統を選択してください。", "절전에서 복귀함. 채널을 다시 선택하세요."),
             ["采集异常，已请求恢复主板控制。"] = ("Sampling error; board control requested.", "計測エラーのためマザー制御へ戻しました。", "측정 오류로 메인보드 제어를 요청했습니다."),
             ["进入睡眠，已请求恢复主板控制。"] = ("Entering sleep; board control requested.", "スリープ移行のためマザー制御へ戻しました。", "절전 진입으로 메인보드 제어를 요청했습니다."),
-            ["目标超出通道范围"] = ("Target out of channel range", "目標値が範囲外です", "목표값이 범위를 벗어났습니다")
+            ["目标超出通道范围"] = ("Target out of channel range", "目標値が範囲外です", "목표값이 범위를 벗어났습니다"),
+            ["今日电费"] = ("Today", "今日の電気代", "오늘 전기요금")
         };
 
         public static string T(string zh)

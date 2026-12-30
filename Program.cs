@@ -128,6 +128,8 @@ namespace WattTray
                                 double gpuAlloc = now.HasDiscreteGpu ? Math.Max(0, now.Gpu - settings.GpuBase) : 0;
                                 Processes.Allocate(now.Apps, core, gpuAlloc);
                                 if (previous != null) db.Record(previous, now, settings);
+                                now.TodayAcWh = db.TodayAcWh(out bool hasToday);
+                                now.TodayHasData = hasToday;
                                 if (Error != "") EventLog.Note("采集恢复");
                                 Error = "";
                                 Latest = now;
@@ -181,7 +183,7 @@ namespace WattTray
             menu.Items.Add(new ToolStripSeparator());
             mExit = (ToolStripMenuItem)menu.Items.Add("", null, (s, a) => ExitThread());
             UpdateMenuText();
-            notify = new NotifyIcon { Icon = icon, Visible = true, Text = L.T("WattTray · 正在采样"), ContextMenuStrip = menu };
+            notify = new NotifyIcon { Icon = icon, Visible = true, Text = $"WattTray {Program.VersionTag}", ContextMenuStrip = menu };
             notify.MouseClick += (s, a) => { if (a.Button == MouseButtons.Left) Open(); };
             dispatch.CreateControl();
             wait = ThreadPool.RegisterWaitForSingleObject(show, (o, b) => Post(() => Open()), null, -1, false);
@@ -195,7 +197,7 @@ namespace WattTray
         void UpdateMenuText()
         {
             lastLocale = L.Current;
-            mOpen.Text = L.T("打开 WattTray");
+            mOpen.Text = $"{L.T("打开 WattTray")}  {Program.VersionTag}";
             mFans.Text = L.T("风扇散热");
             mRestore.Text = L.T("恢复主板控制");
             mExit.Text = L.T("退出并停止记录");
@@ -223,15 +225,21 @@ namespace WattTray
             window.Show(); window.WindowState = FormWindowState.Normal; window.Activate();
             engine.SetPanelVisible(true);
         }
+        internal static string FormatTooltip(Sample s, Options o, bool fanActive, bool gamePaused, bool restoreFailed, string error)
+        {
+            if (restoreFailed) return L.T("WattTray · 交还主板失败，请立即检查散热");
+            if (!string.IsNullOrEmpty(error)) return L.T("WattTray · 采集异常，正在重试");
+            string F(double v) => v > 0 ? v.ToString("0.0") + " W" : "—";
+            string gpuLine = s.IntegratedOnly ? L.T("核显不另计") : s.GpuSleeping ? L.T("独显休眠") : $"GPU {F(s.Gpu)}";
+            string stateLine = fanActive ? L.T("调速中") : gamePaused ? L.T("游戏交还主板") : s.Complete ? L.T("整机估算") : L.T("读数不全");
+            string costText = s.TodayHasData ? L.FormatCost(s.TodayAcWh, o.Rate) : "—";
+            string tip = $"CPU {F(s.Cpu)}  {gpuLine}\n{stateLine} {F(s.Complete ? s.Watts : 0)}\n{L.T("今日电费")} {costText}";
+            return tip.Length > 63 ? tip.Substring(0, 63) : tip;
+        }
         void Refresh()
         {
             if (lastLocale != L.Current) UpdateMenuText();
-            var s = engine.Latest;
-            string F(double v) => v > 0 ? v.ToString("0.0") + " W" : "—";
-            string gpuLine = s.IntegratedOnly ? L.T("核显不另计") : s.GpuSleeping ? L.T("独显休眠") : $"GPU  {F(s.Gpu)}";
-            string tip = engine.Fans.RestoreFailed ? L.T("WattTray · 交还主板失败，请立即检查散热") :
-                engine.Error.Length > 0 ? L.T("WattTray · 采集异常，正在重试") : $"CPU  {F(s.Cpu)}    {gpuLine}\n{(engine.Fans.Active ? L.T("调速中") : engine.Fans.GamePaused ? L.T("游戏交还主板") : s.Complete ? L.T("整机估算") : L.T("读数不全"))}  {F(s.Complete ? s.Watts : 0)}";
-            notify.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+            notify.Text = FormatTooltip(engine.Latest, engine.Settings, engine.Fans.Active, engine.Fans.GamePaused, engine.Fans.RestoreFailed, engine.Error);
             if (window != null && !window.IsDisposed) window.Reload();
             string note = engine.Fans.Message;
             if (note != lastNote && engine.Fans.Alert && !string.IsNullOrEmpty(note))
@@ -307,6 +315,13 @@ namespace WattTray
     static class Program
     {
         [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr mode);
+        internal static readonly string VersionTag = FormatVersion();
+        static string FormatVersion()
+        {
+            var v = typeof(Program).Assembly.GetName().Version;
+            if (v == null) return "v0.0.0";
+            return v.Revision > 0 ? $"v{v.Major}.{v.Minor}.{v.Build}.{v.Revision}" : $"v{v.Major}.{v.Minor}.{v.Build}";
+        }
         internal static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WattTray");
         static EventWaitHandle CreateSharedEvent(string name)
         {

@@ -133,12 +133,7 @@ namespace WattTray
         static string Power(double w) => w > 0 ? $"{w:0.0} W" : "—";
         static string Temp(double t) => t > 0 ? $"{t:0} °C" : "—";
         static string Duration(double s) => L.FormatDuration(s);
-        string Cost(double wh)
-        {
-            double cost = wh * O.Rate / 1000;
-            string sym = L.Currency;
-            return cost > 0 && cost < .001 ? $"< {sym} 0.001" : $"{sym} {cost:0.000}";
-        }
+        string Cost(double wh) => L.FormatCost(wh, O.Rate);
         // A single vector set so icons stay sharp across per-monitor scaling factors.
         void IconAt(string name, int x, int y, int size, Color color)
         {

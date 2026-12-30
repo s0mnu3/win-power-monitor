@@ -223,7 +223,7 @@ namespace WattTray
         bool showCalibration;
         void SettingsPage()
         {
-            T(L.T("本地存储   ·   不检查更新"), RightEdge - 280, 27, 280, 14, muted, false, 2);
+            T($"{Program.VersionTag}   ·   " + L.T("本地存储   ·   不检查更新"), RightEdge - 360, 27, 360, 14, muted, false, 2);
             int w = (Content - 16) / 2, x = X + w + 16, h = BottomEdge - BodyY;
             Card(X, BodyY, w, h);
             T(L.T("能耗与电费"), X + 20, BodyY + 17, w - 160, 18, ink, true);

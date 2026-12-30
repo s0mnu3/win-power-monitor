@@ -161,7 +161,7 @@ namespace WattTray
             var prevLocale = L.Current;
             L.Apply(o.Language);
             bool relang = prevLocale != L.Current;
-            bool resample = relang || o.IsLaptop != O.IsLaptop || o.Other != O.Other || o.Apps != O.Apps;
+            bool resample = relang || o.IsLaptop != O.IsLaptop || o.Other != O.Other || o.Apps != O.Apps || Math.Abs(o.Rate - O.Rate) > 1e-9;
             db.Save(o); engine.Settings = o;
             if (relang) ApplyLanguage();
             if (resample) engine.SampleSoon();
@@ -181,7 +181,8 @@ namespace WattTray
             Box(0, 0, Nav, H, panel); Line(Nav, 0, Nav, H, line);
             Box(22, 24, 34, 34, C(0x008A73), 11);
             IconAt("bolt", 28, 29, 23, Color.White);
-            T("WattTray", 63, 19, 112, 22, ink, true, 0, 42, true);
+            T("WattTray", 63, 16, 112, 22, ink, true, 0, 28, true);
+            T(Program.VersionTag, 63, 42, 100, 12, muted, false, 0, 18, true);
             void Link(int index, int y, string icon)
             {
                 bool on = index == page;

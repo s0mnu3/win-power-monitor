@@ -149,6 +149,8 @@ namespace WattTray
         public bool Charging;
         public double WallWatts(Options o) => PluggedIn ? o.Input(Watts) : 0;
         public double Input;
+        public double TodayAcWh;
+        public bool TodayHasData;
         public GpuFan[] GpuFans = Array.Empty<GpuFan>();
         public Dictionary<string, Share> Apps = new Dictionary<string, Share>();
     }
@@ -331,6 +333,19 @@ namespace WattTray
                 });
             }, Key(start), Key(start.AddDays(days)));
             return result;
+        }
+        public double TodayAcWh(out bool hasData)
+        {
+            var today = DateTime.Today;
+            double ac = 0;
+            bool has = false;
+            db.Each("SELECT IFNULL(SUM(acRun+acSleep),0), COUNT(*) FROM hours WHERE h>=? AND h<?", r =>
+            {
+                ac = r[0];
+                has = r[1] > 0;
+            }, Key(today), Key(today.AddDays(1)));
+            hasData = has;
+            return ac;
         }
         public List<Sample> Recent()
         {

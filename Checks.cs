@@ -312,6 +312,18 @@ namespace WattTray
                     store.Save(langOpt);
                     Assert(store.Load().Language == 3 && L.Current == Locale.Ja, "language preference persisted");
                     store.Save(o);
+                    Assert(Program.VersionTag.StartsWith("v") && Program.VersionTag.Split('.').Length == 3, "assembly version tag formatted cleanly");
+                    var tipSample = new Sample { Cpu = 123.4, Gpu = 345.6, Other = 25, HasDiscreteGpu = true, TodayAcWh = 1250, TodayHasData = true };
+                    var tipOpt = o.Copy(); tipOpt.Rate = 0.60;
+                    foreach (int langMode in new[] { 1, 2, 3, 4 })
+                    {
+                        L.Apply(langMode);
+                        string tipNormal = Tray.FormatTooltip(tipSample, tipOpt, false, false, false, "");
+                        string tipWorst = Tray.FormatTooltip(new Sample { Cpu = 123.4, Gpu = 345.6, Other = 25, HasDiscreteGpu = true, TodayAcWh = 0.5, TodayHasData = true }, tipOpt, false, true, false, "");
+                        Assert(tipNormal.Contains(L.T("今日电费")) && tipNormal.Contains(L.FormatCost(1250, 0.60)) && tipNormal.Length <= 63 && tipWorst.Length <= 63, $"tray tooltip daily cost and <=63 char limit ({L.Current})");
+                    }
+                    double acToday = store.TodayAcWh(out bool hasToday);
+                    Assert(hasToday && acToday >= 0, "today AC Wh query succeeds");
                     L.Apply(1);
                 }
                 using (var engine = new Engine(path))
