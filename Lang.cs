@@ -564,6 +564,7 @@ namespace WattTray
             ["应用失败。{0}"] = ("Apply failed. {0}", "適用失敗。{0}", "적용 실패. {0}"),
             ["已请求恢复主板自动控制。"] = ("Motherboard auto control requested.", "マザーボード自動制御への復帰を要求しました。", "메인보드 자동 제어 복원을 요청했습니다."),
             ["系统已唤醒，请重新选择通道。"] = ("System resumed from sleep; re-select channel.", "スリープ復帰。再度系統を選択してください。", "절전에서 복귀함. 채널을 다시 선택하세요."),
+            ["系统已唤醒，正在恢复风扇方案…"] = ("System resumed; restoring fan profile...", "スリープ復帰。ファン制御を復元しています…", "절전에서 복귀함. 팬 설정을 복구하는 중…"),
             ["采集异常，已请求恢复主板控制。"] = ("Sampling error; board control requested.", "計測エラーのためマザー制御へ戻しました。", "측정 오류로 메인보드 제어를 요청했습니다."),
             ["进入睡眠，已请求恢复主板控制。"] = ("Entering sleep; board control requested.", "スリープ移行のためマザー制御へ戻しました。", "절전 진입으로 메인보드 제어를 요청했습니다."),
             ["目标超出通道范围"] = ("Target out of channel range", "目標値が範囲外です", "목표값이 범위를 벗어났습니다"),

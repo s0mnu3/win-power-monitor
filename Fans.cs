@@ -394,7 +394,7 @@ namespace WattTray
                 catch (Exception ex) { Restore(L.F("应用失败。{0}", ex.Message), alert: true); return false; }
             }
         }
-        public int AutoApply(Dictionary<string, FanPlan> plans, Sample sample)
+        public int AutoApply(Dictionary<string, FanPlan> plans, Sample sample, bool fromResume = false)
         {
             lock (gate)
             {
@@ -420,7 +420,7 @@ namespace WattTray
                         highSince = 0; calmSince = 0;
                         Active = true;
                         if (watchdog == null) watchdog = new System.Threading.Timer(CheckTimeout, null, 2000, 2000);
-                        EventLog.Note($"启动自动恢复 {applied} 路风扇方案");
+                        EventLog.Note($"{(fromResume ? "唤醒" : "启动")}自动恢复 {applied} 路风扇方案");
                         SetNote(L.F("已自动应用 {0} 路已保存的风扇方案。", applied));
                     }
                     return applied;

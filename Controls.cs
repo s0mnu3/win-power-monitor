@@ -528,7 +528,7 @@ namespace WattTray
             bool blocked = S.Conflict || !driver || engine.Fans.RestoreFailed || engine.Fans.GamePaused;
             string boardTitle = Host.DisplayBoard + (S.GpuName != "GPU" ? "  ·  " + S.GpuName.Replace("NVIDIA GeForce ", "GeForce ") : "");
             T(boardTitle, X + 123, 28, Content - 455, 14, muted);
-            Button(L.T(engine.Fans.RestoreFailed ? "重试交还主板" : "全部交还主板"), RightEdge - 310, 22, 137, (engine.Fans.Active || engine.Fans.GamePaused || engine.Fans.RestoreFailed) ? new Action(() => { engine.Fans.Restore(); db.ClearEnabledFans(Host.Board); Reload(); }) : null);
+            Button(L.T(engine.Fans.RestoreFailed ? "重试交还主板" : "全部交还主板"), RightEdge - 310, 22, 137, (engine.Fans.Active || engine.Fans.GamePaused || engine.Fans.RestoreFailed) ? new Action(() => { engine.RestoreFans(); db.ClearEnabledFans(Host.Board); Reload(); }) : null);
             Action scan = null;
             if (!blocked && !engine.Fans.Active && !engine.Fans.Scanning) scan = Host.Admin ? new Action(engine.Scan) : Elevate;
             Button(L.T(Host.Admin ? "重新检测主板" : "管理员检测主板"), RightEdge - 162, 22, 162, scan, true);

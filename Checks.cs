@@ -286,6 +286,25 @@ namespace WattTray
                     Assert(!FanHub.IsCalmGpu(false, -1, 0, 35, 75) && !FanHub.IsCalmGpu(false, 5, 0, 35, 75) &&
                         !FanHub.IsCalmGpu(false, -1, 19, 35, 75), "missing GPU readings cannot start cooldown");
                     Assert(FanHub.TestRestoreFailure(), "failed handback cancels all pending fan writes and preserves the error");
+                    using (var eng = new Engine(path))
+                    {
+                        var manualOpt = new Options { AutoApplyFans = false };
+                        Assert(!eng.ShouldAutoApply(manualOpt) && eng.ShouldAutoApply(new Options { AutoApplyFans = true }), "initial auto-apply respects AutoApplyFans setting");
+                        eng.RestoreFans();
+                        Assert(!eng.ShouldAutoApply(new Options { AutoApplyFans = true }), "explicit restore cancels pending auto-apply");
+                        eng.Fans.Active = true;
+                        eng.OnSuspend();
+                        Assert(!eng.Fans.Active && !eng.ShouldAutoApply(manualOpt), "suspend hands back to board and waits for resume");
+                        Assert(!eng.ConsumeResume(false, false) && !eng.ShouldAutoApply(manualOpt), "pre-sleep tick preserves pending resume state");
+                        eng.OnResume();
+                        Assert(eng.ConsumeResume(false, false) && eng.ShouldAutoApply(manualOpt), "power resume restores prior fan policy even after suspend handback");
+                        eng.RestoreFans();
+                        Assert(!eng.ShouldAutoApply(manualOpt), "manual restore clears resume auto-apply");
+                        eng.OnSuspend();
+                        eng.OnResume();
+                        Assert(!eng.ConsumeResume(true, false) && !eng.ShouldAutoApply(manualOpt), "sleep without active fan control stays on motherboard control");
+                        Assert(eng.ConsumeResume(true, true) && eng.ShouldAutoApply(manualOpt), "sleep gap after active control schedules resume even if watchdog restored first");
+                    }
                     Assert(new SafeDefaults().GetValue("/lpc/control/1/control/value", "0") == "100", "control initialization duty");
                     Assert(L.Detect("zh-CN") == Locale.Zh && L.Detect("en-US") == Locale.En && L.Detect("ja-JP") == Locale.Ja && L.Detect("ko-KR") == Locale.Ko && L.Detect("de-DE") == Locale.En, "locale detection from UI culture");
                     int Placeholders(string text)

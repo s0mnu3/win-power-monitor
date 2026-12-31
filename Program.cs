@@ -36,6 +36,47 @@ namespace WattTray
         public void SampleSoon() => wake.Set();
         volatile bool panelVisible;
         volatile bool autoApplyPending = true;
+        volatile bool resumeApplyPending;
+        int suspendedWithFans;
+        int powerResumed;
+        internal bool ShouldAutoApply(Options settings) =>
+            resumeApplyPending || (autoApplyPending && settings.AutoApplyFans);
+        public void OnSuspend()
+        {
+            if (Fans.Active || Fans.GamePaused || resumeApplyPending)
+            {
+                Interlocked.Exchange(ref suspendedWithFans, 1);
+                resumeApplyPending = false;
+                if (Fans.Active || Fans.GamePaused)
+                    Fans.Restore(L.T("进入睡眠，已请求恢复主板控制。"));
+            }
+        }
+        public void OnResume()
+        {
+            Interlocked.Exchange(ref powerResumed, 1);
+            SampleSoon();
+        }
+        public void RestoreFans()
+        {
+            Interlocked.Exchange(ref suspendedWithFans, 0);
+            autoApplyPending = false;
+            resumeApplyPending = false;
+            Fans.Restore();
+        }
+        internal bool ConsumeResume(bool slept, bool wasControlled)
+        {
+            bool resumed = Interlocked.Exchange(ref powerResumed, 0) != 0 || slept;
+            if (!resumed) return false;
+            bool hadFans = Interlocked.Exchange(ref suspendedWithFans, 0) != 0 || wasControlled || Fans.Active || Fans.GamePaused;
+            if (Fans.Active || Fans.GamePaused)
+                Fans.Restore(L.T(hadFans ? "系统已唤醒，正在恢复风扇方案…" : "系统已唤醒，请重新选择通道。"));
+            if (hadFans)
+            {
+                resumeApplyPending = true;
+                EventLog.Note("系统已唤醒，等待恢复上次风扇方案");
+            }
+            return hadFans;
+        }
         public void SetPanelVisible(bool visible)
         {
             if (visible == panelVisible) return;
@@ -44,7 +85,7 @@ namespace WattTray
         }
         internal static int IntervalSeconds(bool fanControl, bool panel, bool battery) =>
             fanControl ? 2 : panel ? 3 : battery ? 15 : 10;
-        public int Interval => IntervalSeconds(Fans.Active || Fans.GamePaused || (autoApplyPending && Host.Admin && FanHub.Driver && Settings.AutoApplyFans), panelVisible, Latest.Line == PowerLineStatus.Offline);
+        public int Interval => IntervalSeconds(Fans.Active || Fans.GamePaused || (ShouldAutoApply(Settings) && Host.Admin && FanHub.Driver), panelVisible, Latest.Line == PowerLineStatus.Offline);
         void Loop()
         {
             double autoApplyWaitUntil = 0;
@@ -62,6 +103,7 @@ namespace WattTray
                         using (var meters = new Meters(apps && luid != null && Host.Graphics.DiscreteCount == 1, luid))
                         {
                             Sample previous = null;
+                            bool wasControlled = false;
                             while (!stop && apps == Settings.Apps)
                             {
                                 var settings = Settings;
@@ -72,32 +114,32 @@ namespace WattTray
                                 now.Apps = processes.Read(meters, apps);
                                 now.Conflict = processes.Conflict;
                                 now.Load = processes.Busy;
-                                now.GameFull = (Fans.Active || Fans.GamePaused || autoApplyPending) && Host.FullscreenGame;
+                                now.GameFull = (Fans.Active || Fans.GamePaused || ShouldAutoApply(settings)) && Host.FullscreenGame;
                                 now.Engines = meters.GpuAvailable && now.Gpu > 0;
                                 Fans.SyncGpu(now.GpuName, now.GpuFans);
-                                bool resumed = previous != null && History.SleepBetween(previous, now) > 0;
-                                if (resumed && (Fans.Active || Fans.GamePaused))
+                                bool slept = previous != null && History.SleepBetween(previous, now) > 0;
+                                if (ConsumeResume(slept, wasControlled))
                                 {
-                                    Fans.Restore(L.T("系统已唤醒，请重新选择通道。"));
-                                    if (settings.AutoApplyFans)
-                                    {
-                                        autoApplyPending = true;
-                                        autoApplyTries = 0;
-                                        autoApplyWaitUntil = Host.Ticks + 4;
-                                    }
+                                    autoApplyTries = 0;
+                                    autoApplyWaitUntil = Host.Ticks + 4;
                                 }
-                                if (autoApplyPending && Host.Admin && FanHub.Driver && settings.AutoApplyFans && !now.Conflict && !Fans.Active && !Fans.GamePaused)
+                                if (Fans.Active || Fans.GamePaused)
+                                {
+                                    autoApplyPending = false;
+                                    resumeApplyPending = false;
+                                }
+                                if (ShouldAutoApply(settings) && Host.Admin && FanHub.Driver && !now.Conflict && !Fans.Active && !Fans.GamePaused)
                                 {
                                     var saved = db.EnabledFanPlans(Host.Board);
-                                    if (saved.Count == 0) autoApplyPending = false;
+                                    if (saved.Count == 0) { autoApplyPending = false; resumeApplyPending = false; }
                                     else if (!Fans.HasScanned) Fans.Scan();
                                 }
                                 Fans.Tick(now.Conflict, now.GpuTemp, now.HasDiscreteGpu, now.GameFull, now.GpuUtil, now.Gpu, settings.GameMode, settings.GameGpuPct, settings.GameGpuWatts);
                                 now.CpuTemp = Fans.CpuTemp;
-                                if (autoApplyPending && Host.Admin && FanHub.Driver && settings.AutoApplyFans && !now.Conflict && !Fans.Active && !Fans.GamePaused && Host.Ticks >= autoApplyWaitUntil)
+                                if (ShouldAutoApply(settings) && Host.Admin && FanHub.Driver && !now.Conflict && !Fans.Active && !Fans.GamePaused && Host.Ticks >= autoApplyWaitUntil)
                                 {
                                     var saved = db.EnabledFanPlans(Host.Board);
-                                    if (saved.Count == 0) autoApplyPending = false;
+                                    if (saved.Count == 0) { autoApplyPending = false; resumeApplyPending = false; }
                                     else if (now.CpuTemp > 0 && now.GpuFeedbackOk)
                                     {
                                         if (settings.GameMode > 0 && FanHub.IsHighGpuOrGame(now.GameFull, now.GpuUtil, now.Gpu, settings.GameGpuPct, settings.GameGpuWatts))
@@ -105,25 +147,35 @@ namespace WattTray
                                             if (settings.GameMode == 2)
                                                 Fans.EnterGamePaused(saved, L.T(now.GameFull ? "检测到全屏 3D 游戏" : "检测到显卡高负载"));
                                             autoApplyPending = false;
+                                            resumeApplyPending = false;
                                         }
                                         else
                                         {
-                                            int applied = Fans.AutoApply(saved, now);
-                                            if (applied > 0 || ++autoApplyTries >= 10) autoApplyPending = false;
+                                            int applied = Fans.AutoApply(saved, now, resumeApplyPending);
+                                            if (applied > 0 || ++autoApplyTries >= 10)
+                                            {
+                                                autoApplyPending = false;
+                                                resumeApplyPending = false;
+                                            }
                                         }
                                     }
-                                    else if (++autoApplyTries >= 15) autoApplyPending = false;
+                                    else if (++autoApplyTries >= 15)
+                                    {
+                                        autoApplyPending = false;
+                                        resumeApplyPending = false;
+                                    }
                                 }
-                                if (previous != null && !resumed && meters.Package > 0 && meters.Package < 2000)
+                                wasControlled = Fans.Active || Fans.GamePaused;
+                                if (previous != null && !slept && meters.Package > 0 && meters.Package < 2000)
                                 {
                                     now.Cpu = meters.Package;
                                     now.CpuSource = "RAPL";
                                 }
-                                else if (previous != null && !resumed && Fans.CpuPower > 0)
+                                else if (previous != null && !slept && Fans.CpuPower > 0)
                                 {
                                     now.Cpu = Fans.CpuPower; now.CpuSource = "LHM";
                                 }
-                                else now.CpuSource = L.T(previous == null || resumed ? "等待采样" : "系统未提供 CPU 封装功耗");
+                                else now.CpuSource = L.T(previous == null || slept ? "等待采样" : "系统未提供 CPU 封装功耗");
                                 double core = meters.Cores > 0 && meters.Cores <= now.Cpu ? meters.Cores : Math.Max(0, now.Cpu - settings.CpuBase);
                                 double gpuAlloc = now.HasDiscreteGpu ? Math.Max(0, now.Gpu - settings.GpuBase) : 0;
                                 Processes.Allocate(now.Apps, core, gpuAlloc);
@@ -179,7 +231,7 @@ namespace WattTray
             var menu = new ContextMenuStrip();
             mOpen = (ToolStripMenuItem)menu.Items.Add("", null, (s, a) => Open());
             mFans = (ToolStripMenuItem)menu.Items.Add("", null, (s, a) => Open(3));
-            mRestore = (ToolStripMenuItem)menu.Items.Add("", null, (s, a) => engine.Fans.Restore());
+            mRestore = (ToolStripMenuItem)menu.Items.Add("", null, (s, a) => engine.RestoreFans());
             menu.Items.Add(new ToolStripSeparator());
             mExit = (ToolStripMenuItem)menu.Items.Add("", null, (s, a) => ExitThread());
             UpdateMenuText();
@@ -204,9 +256,9 @@ namespace WattTray
         }
         void Power(object s, PowerModeChangedEventArgs e)
         {
-            if (e.Mode == PowerModes.Suspend && (engine.Fans.Active || engine.Fans.GamePaused))
-                engine.Fans.Restore(L.T("进入睡眠，已请求恢复主板控制。"));
-            if (e.Mode == PowerModes.StatusChange || e.Mode == PowerModes.Resume) engine.SampleSoon();
+            if (e.Mode == PowerModes.Suspend) engine.OnSuspend();
+            if (e.Mode == PowerModes.Resume) engine.OnResume();
+            if (e.Mode == PowerModes.StatusChange) engine.SampleSoon();
         }
         void Ending(object s, SessionEndingEventArgs e) { if (engine.Fans.Active) engine.Fans.Restore(); }
         void Post(Action fn)
